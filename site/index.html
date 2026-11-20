@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Jarvis — the open-source voice assistant for iPhone</title>
+  <meta name="description" content="Jarvis is an open-source, native iOS voice assistant. On-device speech recognition and voices, ChatGPT reasoning through the Pi agent harness, MCP tools, memory and skills — ready to fork.">
+  <meta name="theme-color" content="#05070f">
+  <meta property="og:title" content="Jarvis — the open-source voice assistant for iPhone">
+  <meta property="og:description" content="On-device Whisper and Reverb voices, ChatGPT through the Pi harness, MCP, memory and skills. Fork it and make it yours.">
+  <meta property="og:image" content="https://nearbycoder.github.io/jarvis/assets/og.jpg">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/icon-180.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="aurora" aria-hidden="true"><span></span><span></span><span></span></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="nav">
+    <a class="brand" href="#top" aria-label="Jarvis home">
+      <img src="assets/icon.svg" alt="" width="30" height="30">
+      <span>Jarvis</span>
+    </a>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#fork">Make it yours</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="btn btn-ghost btn-sm" href="https://github.com/nearbycoder/jarvis">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8a8 8 0 0 0 5.47 7.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.67.07-.52.28-.87.5-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.19c0 .21.15.46.55.38A8 8 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      GitHub
+    </a>
+  </header>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero">
+      <div class="hero-copy reveal">
+        <p class="eyebrow"><span class="dot"></span> Open source · SwiftUI · iOS 26+</p>
+        <h1>Your voice.<br><em>Your</em> assistant.</h1>
+        <p class="lede">Jarvis is a native iPhone and iPad voice assistant you can fork. Speech recognition and lifelike voices run on device, ChatGPT does the thinking through the Pi agent harness, and MCP plugs it into everything else.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="https://github.com/nearbycoder/jarvis/generate">
+            Use this template
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M11.3 4.3a1 1 0 0 1 1.4 0l5 5a1 1 0 0 1 0 1.4l-5 5a1 1 0 1 1-1.4-1.4L14.6 11H3a1 1 0 1 1 0-2h11.6l-3.3-3.3a1 1 0 0 1 0-1.4Z"/></svg>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/nearbycoder/jarvis">View the source</a>
+        </div>
+        <ul class="hero-points">
+          <li>On-device Whisper &amp; Reverb voices</li>
+          <li>Your ChatGPT plan — no API keys</li>
+          <li>MIT licensed</li>
+        </ul>
+      </div>
+
+      <div class="hero-visual reveal" aria-label="Jarvis on iPhone, dark and light appearance">
+        <div class="orb-glow" aria-hidden="true"></div>
+        <figure class="phone phone-back">
+          <img src="assets/screens/iphone-chat-light.jpg" alt="Jarvis conversation in light mode" loading="eager">
+        </figure>
+        <figure class="phone phone-front">
+          <img src="assets/screens/iphone-chat-dark.jpg" alt="Jarvis conversation in dark mode, with a glowing voice orb" loading="eager">
+        </figure>
+        <div class="float-chip chip-a"><span class="chip-icon">⌕</span> web_search</div>
+        <div class="float-chip chip-b"><span class="chip-icon">✦</span> remembered: <b>vegetarian</b></div>
+        <div class="float-chip chip-c"><span class="chip-icon">◉</span> mcp__kiwi__search-flight</div>
+      </div>
+    </section>
+
+    <!-- STACK STRIP -->
+    <section class="strip reveal" aria-label="Built with">
+      <span>SwiftUI</span><i></i><span>Liquid Glass</span><i></i><span>WhisperKit</span><i></i><span>Reverb-TTS</span><i></i><span>ExecuTorch</span><i></i><span>Pi agent harness</span><i></i><span>MCP</span><i></i><span>skills.sh</span>
+    </section>
+
+    <!-- HOW IT WORKS -->
+    <section id="how" class="section">
+      <div class="section-head reveal">
+        <p class="kicker">How it works</p>
+        <h2>A full voice loop.<br><em>Only the thinking</em> leaves your phone.</h2>
+        <p class="sub">Speak, and Whisper transcribes on the Neural Engine. The Pi agent reasons with your ChatGPT subscription and calls tools. Reverb answers in the voice you chose — synthesized on device, sentence by sentence, so it starts talking right away.</p>
+      </div>
+
+      <div class="pipeline reveal">
+        <svg class="flow" viewBox="0 0 1000 120" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="flowGrad" x1="0" x2="1">
+              <stop offset="0" stop-color="#7c93ff" stop-opacity="0"/>
+              <stop offset="0.5" stop-color="#a9b8ff"/>
+              <stop offset="1" stop-color="#7c93ff" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <path d="M40 60 C 220 60, 260 60, 500 60 S 780 60, 960 60" stroke="rgba(150,165,255,.18)" stroke-width="2" fill="none"/>
+          <path class="flow-dash" d="M40 60 C 220 60, 260 60, 500 60 S 780 60, 960 60" stroke="url(#flowGrad)" stroke-width="3" fill="none"/>
+        </svg>
+        <ol class="nodes">
+          <li class="node">
+            <div class="node-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+            </div>
+            <h3>Listen</h3>
+            <p>WhisperKit · on device</p>
+          </li>
+          <li class="node">
+            <div class="node-icon accent">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a1 1 0 0 1 .95.68l1.6 4.77 4.77 1.6a1 1 0 0 1 0 1.9l-4.77 1.6-1.6 4.77a1 1 0 0 1-1.9 0l-1.6-4.77-4.77-1.6a1 1 0 0 1 0-1.9l4.77-1.6 1.6-4.77A1 1 0 0 1 12 2Zm7 12a.75.75 0 0 1 .71.51l.53 1.6 1.6.53a.75.75 0 0 1 0 1.42l-1.6.53-.53 1.6a.75.75 0 0 1-1.42 0l-.53-1.6-1.6-.53a.75.75 0 0 1 0-1.42l1.6-.53.53-1.6A.75.75 0 0 1 19 14Z"/></svg>
+            </div>
+            <h3>Think</h3>
+            <p>Pi harness · ChatGPT</p>
+          </li>
+          <li class="node">
+            <div class="node-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3a2 2 0 0 1 2 2v1h3a2 2 0 0 1 2 2v3h1a2 2 0 1 1 0 4h-1v3a2 2 0 0 1-2 2h-3v-1a2 2 0 1 0-4 0v1H5a2 2 0 0 1-2-2v-3h1a2 2 0 1 0 0-4H3V8a2 2 0 0 1 2-2h3V5a2 2 0 0 1 2-2Z"/></svg>
+            </div>
+            <h3>Act</h3>
+            <p>MCP · web · memory · skills</p>
+          </li>
+          <li class="node">
+            <div class="node-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4a1 1 0 0 0 1 1h3l4 4V5L7 9H4a1 1 0 0 0-1 1Zm13.5 2a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54Z"/></svg>
+            </div>
+            <h3>Speak</h3>
+            <p>Reverb-TTS · on device</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- FEATURES BENTO -->
+    <section id="features" class="section">
+      <div class="section-head reveal">
+        <p class="kicker">Features</p>
+        <h2>Everything a real assistant needs.<br><em>Nothing</em> you can't change.</h2>
+      </div>
+
+      <div class="bento">
+        <article class="card card-wide reveal">
+          <div class="card-copy">
+            <span class="tag">Voices</span>
+            <h3>Clone a voice from a few seconds of audio.</h3>
+            <p>Record or import 3–15 seconds of speech. Whisper writes the transcript, Reverb encodes the voice — all on device. Sixteen preset voices in seven languages are included.</p>
+          </div>
+          <div class="wave-viz" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </article>
+
+        <article class="card reveal">
+          <span class="tag">Assistants</span>
+          <h3>Many assistants, one app.</h3>
+          <p>Give each its own prompt, voice, model, reasoning level and toolset. Jarvis, a researcher, a running coach — talk to any of them directly.</p>
+        </article>
+
+        <article class="card reveal">
+          <span class="tag">Your plan</span>
+          <h3>Sign in with ChatGPT.</h3>
+          <p>No API keys or servers. Jarvis uses your Plus or Pro subscription through the open-source Pi agent harness, running inside the app.</p>
+        </article>
+
+        <article class="card card-tall card-shot reveal">
+          <div class="card-copy">
+            <span class="tag">MCP Gallery</span>
+            <h3>38 servers, one tap away.</h3>
+            <p>Curated collections of remote MCP servers — Notion, Linear, Todoist, Stripe, flights, docs and more. OAuth sign-in, API-key headers, live status.</p>
+          </div>
+          <div class="mini-phone"><img src="assets/screens/iphone-mcp-dark.jpg" alt="MCP Gallery in Jarvis" loading="lazy"></div>
+        </article>
+
+        <article class="card card-shot reveal">
+          <div class="card-copy">
+            <span class="tag">Memory</span>
+            <h3>It remembers you.</h3>
+            <p>Each assistant keeps its own persistent memory, and you can read, edit or wipe every fact.</p>
+          </div>
+          <div class="memory-list" aria-hidden="true">
+            <p><i>✦</i> Vegetarian; loves Portuguese food</p>
+            <p><i>✦</i> Prefers window seats and nonstop flights</p>
+            <p><i>✦</i> Sister Ana lives in Lisbon</p>
+          </div>
+        </article>
+
+        <article class="card card-shot reveal">
+          <div class="card-copy">
+            <span class="tag">Skills</span>
+            <h3>Teach it routines.</h3>
+            <p>Say “make a skill for my morning briefing” and it writes a reusable SKILL.md. Or install thousands from skills.sh.</p>
+          </div>
+          <pre class="skill-md" aria-hidden="true"><b>---</b>
+<span>name:</span> morning-briefing
+<span>description:</span> When the user
+  asks how their day looks
+<b>---</b>
+1. Call <em>current_datetime</em>
+2. Call <em>web_search</em> for weather
+3. Speak a 30-second summary</pre>
+        </article>
+
+        <article class="card reveal devices">
+          <div class="card-copy">
+            <span class="tag">Liquid Glass</span>
+            <h3>Feels at home on every Apple device.</h3>
+            <p>Native SwiftUI with Liquid Glass throughout. Adapts to iPad split view and iPhone Duo — half-fold it and the orb rises above the hinge.</p>
+          </div>
+          <div class="device-row" aria-hidden="true">
+            <div class="dev dev-phone"></div>
+            <div class="dev dev-duo"><span></span></div>
+            <div class="dev dev-pad"></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- SHOWCASE -->
+    <section class="section showcase-section">
+      <div class="section-head reveal">
+        <p class="kicker">A closer look</p>
+        <h2>Calm, considered, <em>native.</em></h2>
+      </div>
+      <div class="showcase reveal" tabindex="0" aria-label="Screens from the app">
+        <figure class="phone"><img src="assets/screens/iphone-collection-dark.jpg" alt="An MCP collection" loading="lazy"><figcaption>Collections</figcaption></figure>
+        <figure class="phone"><img src="assets/screens/iphone-connect-dark.jpg" alt="Connecting Linear with OAuth" loading="lazy"><figcaption>OAuth sign-in</figcaption></figure>
+        <figure class="phone"><img src="assets/screens/iphone-memory-light.jpg" alt="Assistant memory" loading="lazy"><figcaption>Memory</figcaption></figure>
+        <figure class="phone"><img src="assets/screens/iphone-skills-dark.jpg" alt="Skills library" loading="lazy"><figcaption>Skills</figcaption></figure>
+        <figure class="phone"><img src="assets/screens/iphone-mcp-light.jpg" alt="MCP gallery in light mode" loading="lazy"><figcaption>MCP Gallery</figcaption></figure>
+      </div>
+    </section>
+
+    <!-- FORK -->
+    <section id="fork" class="section">
+      <div class="fork reveal">
+        <div class="fork-copy">
+          <p class="kicker">Make it yours</p>
+          <h2>A template, <em>not</em> a black box.</h2>
+          <p class="sub">Every layer is readable Swift or TypeScript, with an architecture doc and a self-test that exercises the whole stack in the simulator. Rename it, rebrand it, swap the voice, add your own tools.</p>
+          <ul class="checks">
+            <li>XcodeGen project with one-command setup</li>
+            <li>ReverbKit Swift package for on-device TTS</li>
+            <li>Bundled Pi runtime with an MCP client</li>
+            <li>Built-in self-test with mock servers</li>
+          </ul>
+        </div>
+        <div class="terminal" role="figure" aria-label="Setup commands">
+          <div class="term-bar"><i></i><i></i><i></i><span>zsh</span></div>
+<pre><code><span class="c"># 1 · create your copy</span>
+<span class="p">$</span> gh repo create my-jarvis \
+    --template nearbycoder/jarvis --clone
+<span class="p">$</span> cd my-jarvis
+
+<span class="c"># 2 · signing + Xcode project</span>
+<span class="p">$</span> make bootstrap
+
+<span class="c"># 3 · open it and press Run</span>
+<span class="p">$</span> make open<span class="cursor"></span></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section">
+      <div class="section-head reveal">
+        <p class="kicker">FAQ</p>
+        <h2>Good questions.</h2>
+      </div>
+      <div class="faq reveal">
+        <details>
+          <summary>Do I need an OpenAI API key?</summary>
+          <p>No. Jarvis signs in with your ChatGPT Plus or Pro subscription, the same way the Codex CLI and the Pi harness do, and stores the tokens in your Keychain. This sign-in method is meant for personal use with your own subscription.</p>
+        </details>
+        <details>
+          <summary>What runs on my device?</summary>
+          <p>Speech recognition (WhisperKit) and speech synthesis and voice cloning (Reverb-TTS on ExecuTorch) run entirely on device. The text of your request goes to ChatGPT and to any tools or MCP servers you enable.</p>
+        </details>
+        <details>
+          <summary>Which devices are supported?</summary>
+          <p>iPhone and iPad running iOS 26 or later, including iPhone Duo. On-device models download on first use: Whisper is about 145 MB, the Reverb voice models about 410 MB, and voice cloning adds about 400 MB.</p>
+        </details>
+        <details>
+          <summary>Can I connect my own tools?</summary>
+          <p>Yes. Pick from the MCP Gallery or add any remote MCP server (Streamable HTTP), with OAuth sign-in or custom headers. You can also write native Swift tools and skills.</p>
+        </details>
+        <details>
+          <summary>How is it licensed?</summary>
+          <p>The code is MIT. The Reverb-TTS model weights are CC BY-NC 4.0 (non-commercial) and the Higgs Audio v2 codec has its own license, so check those before using them commercially. Jarvis isn't affiliated with OpenAI or Apple.</p>
+        </details>
+      </div>
+    </section>
+
+    <!-- FINAL CTA -->
+    <section class="final reveal">
+      <img src="assets/icon.svg" alt="" width="96" height="96" class="final-icon">
+      <h2>Build the assistant <em>you</em> actually want.</h2>
+      <div class="cta center">
+        <a class="btn btn-primary" href="https://github.com/nearbycoder/jarvis/generate">Use this template</a>
+        <a class="btn btn-ghost" href="https://github.com/nearbycoder/jarvis">Star on GitHub</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="foot-brand"><img src="assets/icon.svg" alt="" width="22" height="22"> Jarvis</div>
+    <p>Open source under the MIT license. Not affiliated with OpenAI or Apple. Model weights have their own licenses.</p>
+    <nav aria-label="Footer">
+      <a href="https://github.com/nearbycoder/jarvis">GitHub</a>
+      <a href="https://github.com/nearbycoder/jarvis/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+      <a href="https://github.com/nearbycoder/jarvis/blob/main/LICENSE">License</a>
+    </nav>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+// Signing defaults for the template. Don't put your team here —
+// copy Signing.local.xcconfig.example to Signing.local.xcconfig (gitignored) instead,
+// or run `make bootstrap`.
+JARVIS_BUNDLE_ID = com.example.jarvis
+DEVELOPMENT_TEAM =
+
+#include? "Signing.local.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(JARVIS_BUNDLE_ID)
