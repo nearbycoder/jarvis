@@ -136,6 +136,16 @@ public actor ReverbModelStore {
         try ReverbResources.presetVoices()
     }
 
+    /// Names of bundled preset voices without decoding their JSON payloads.
+    public nonisolated func presetVoiceNames() throws -> [String] {
+        try ReverbResources.presetVoiceNames()
+    }
+
+    /// Decodes a single bundled preset voice by name.
+    public nonisolated func presetVoice(named name: String) throws -> ReverbVoice? {
+        try ReverbResources.presetVoice(named: name)
+    }
+
     // MARK: - Single file
 
     private func partialURL(for file: ReverbModelFile) -> URL {
@@ -283,6 +293,14 @@ enum RangedDownloader {
 /// Files bundled with the package.
 public enum ReverbResources {
     public static var tokenizerURL: URL? { Bundle.module.url(forResource: "tokenizer", withExtension: "json") }
+
+    public static func presetVoiceNames() throws -> [String] {
+        guard let dir = Bundle.module.url(forResource: "voices", withExtension: nil) else { return [] }
+        return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .sorted()
+    }
 
     public static func presetVoices() throws -> [ReverbVoice] {
         guard let dir = Bundle.module.url(forResource: "voices", withExtension: nil) else { return [] }

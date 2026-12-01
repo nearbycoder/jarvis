@@ -25,8 +25,10 @@ voice loop entirely on device except for the LLM call:
 | `Jarvis/Data` | SwiftData models (Assistant, VoiceProfile, Conversation, Message, MCPServer) |
 | `Jarvis/Services/Auth` | ChatGPT OAuth (device code + loopback PKCE), Keychain, token refresh |
 | `Jarvis/Services/Speech` | WhisperKit STT + mic capture + VAD |
-| `Jarvis/Services/Voice` | App-side adapter around ReverbKit (playback, streaming, cloning) |
+| `Jarvis/Services/Voice` | App-side adapter around ReverbKit (playback, streaming, cloning, clean clip search/analysis, `VoiceToolbox`) |
 | `Jarvis/Services/Pi` | `PiRuntime` WKWebView host, JS⇄Swift bridge, fetch proxy, native tools |
+| `Jarvis/Services/Background` | Multi-processor `BackgroundTaskManager`, `BackgroundTask`, and `BackgroundToolbox` (concurrent Pi workers) |
+| `Jarvis/Services/Schedules` | On-device `ScheduleManager` (`BGTaskScheduler` + foreground timer), `NotificationService` (local push + deep links), and `ScheduleToolbox` |
 | `Jarvis/Resources/Pi` | Built Pi bundle (`pi-runtime.js`, `index.html`) — generated from `PiRuntime/` |
 | `PiRuntime/` | Node/esbuild project that bundles the Pi harness for WebKit |
 | `Packages/ReverbKit` | Swift package: Reverb-TTS on ExecuTorch (tokenizer, normalizer, diffusion sampler, codec, voice cloning, model download) + `reverb-cli` for macOS testing |
@@ -80,10 +82,10 @@ struct PiNativeTool { name; description; parameters: JSON schema (String); handl
   func abort()
   func close()
 }
-enum PiEvent { case textDelta(String), thinkingDelta(String),
-               toolStarted(id: String, name: String, arguments: String),
+enum PiEvent { case textDelta(String), thinking, toolPreparing(name: String),
+               toolStarted(id: String, name: String),
                toolFinished(id: String, name: String, output: String, isError: Bool),
-               messageCompleted(String), agentEnd, error(String) }
+               agentEnd, error(String) }
 ```
 
 JS bridge: Swift → JS via `callAsyncJavaScript("return await jarvis.<fn>(args)")`;
@@ -120,3 +122,50 @@ bodies pushed back chunk-by-chunk), so the codex SSE stream works from WebKit.
   (all files). Browsable in Settings → Skills; the agent can `find_skills` / `install_skill` on request.
 - `AssistantToolbox` builds the tools and prompt sections; its fingerprint is part of the session
   signature so memory/skill changes start a fresh Pi session with the updated prompt.
+
+## Background tasks / multi-processing (Jarvis/Services/Background)
+
+- `PiRuntime` multiplexes multiple independent `PiSession` instances concurrently inside the same
+  hidden WKWebView and `PiFetchProxy`.
+- `BackgroundTaskManager` (owned by `AppModel.tasks`) runs up to 4 concurrent background Pi workers
+  (queueing additional jobs automatically). Each worker gets its own `PiSession` with full tools
+  (apps, HTML files, web search/fetch, memory, skills, MCP servers) and no recursive spawner.
+- `BackgroundToolbox` exposes `start_background_task`, `list_background_tasks`, `check_background_task`,
+  and `cancel_background_task` to the foreground agent, plus a live `<background_tasks>` section updated
+  in place via `updateSections`.
+- Users can also detach any in-flight foreground turn to the background (`ConversationController.moveCurrentTurnToBackground`)
+  so the voice/chat loop returns to `.idle` immediately.
+- Completed tasks deliver chronologically back into their originating conversation when the foreground
+  is idle (or quietly waiting in hands-free/follow-up listening before speech starts), speak their summary
+  aloud, auto-open newly created apps, and persist directly with an unread banner if the user switched away.
+
+## Scheduled tasks & notifications (Jarvis/Services/Schedules, Jarvis/Features/Schedules)
+
+- **Model (`ScheduledTask`)**: SwiftData model supporting `daily`, `weekly`, `interval` (min 15m), and
+  `once` schedules bound to an assistant and originating conversation.
+- **Tools (`ScheduleToolbox`)**: `create_scheduled_task`, `list_scheduled_tasks`, `update_scheduled_task`,
+  `delete_scheduled_task`, and `run_scheduled_task_now`, plus a live `<scheduled_tasks>` prompt section.
+- **On-device execution (`ScheduleManager`)**: Combines an exact foreground timer, iOS `BGAppRefreshTask`
+  + `BGProcessingTask` (`$(JARVIS_BUNDLE_ID).schedule.{refresh,run}`) registered at launch, and
+  catch-up on foreground activation. Runs execute through `BackgroundTaskManager` and post updates into
+  the schedule's conversation.
+- **Notifications & deep linking (`NotificationService`)**: Posts rich local notifications with a plain-text
+  summary preview when a scheduled update (or backgrounded task) completes, and maintains up to 3 upcoming
+  exact-time fallback notifications per enabled schedule in case iOS defers a background wake. Tapping any
+  notification routes via `NotificationRoute` straight back to the assistant + conversation (and runs the due
+  check automatically when triggered from a fallback reminder).
+
+## Canvas apps & WebMCP turn-taking (Jarvis/Features/Apps, Jarvis/Services/Apps, Jarvis/Resources/CanvasWebMCP.js)
+
+- **Full-screen layout (`FullScreenCanvas`)**: Dedicated edge side toolbar (`NativeCanvasToolbar`) is reserved
+  for iPhone Duo (`toolbarVerticalEdge != nil`); iPad and standard displays render full-bleed edge-to-edge with
+  `FloatingCanvasControls` that drag and snap cleanly corner-to-corner (`FloatingCorner`, persisted in
+  `@AppStorage("canvas.floatingCorner")`).
+- **Non-shifting overlays**: Both `FullScreenCanvas` (`LiveReplyLine` + `TurnHandoffBanner`) and `AppPanel`
+  (in `.app` mode) overlay chat/reply captions on top of the canvas instead of using `.safeAreaInset`, so live
+  responses never resize or shift the web app.
+- **Back-and-forth turn awareness (`CanvasWebMCP.js`, `CanvasDocument`)**: Tracks trusted user interactions
+  (`click`, `change`, `submit`, `<canvas>` `pointerup`, plus explicit `window.jarvisTurn.handOff(summary)`),
+  exposes `jarvis_user_activity` (and `activity` inside `jarvis_inspect`), appends live move status to
+  `AppAskBar.requestContext`, and surfaces `TurnHandoffBanner` ("Done with your move? → Your Turn" + optional
+  **Auto Back-and-Forth** mode) so the user and agent can cleanly trade turns on any existing or new canvas app.

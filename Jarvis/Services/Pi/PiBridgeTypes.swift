@@ -66,9 +66,13 @@ struct PiSessionConfig: Sendable {
     var history: [PiChatMessage]
     var mcpServers: [MCPServerConfig]
     var nativeTools: [PiNativeTool]
+    /// Named prompt sections (rendered after the system prompt) that `PiSession.updateSections`
+    /// can later replace in place, keeping the transcript and prompt cache.
+    var sections: [String: String]
 
     init(id: String = UUID().uuidString, systemPrompt: String, modelId: String, reasoning: String? = nil,
-         history: [PiChatMessage] = [], mcpServers: [MCPServerConfig] = [], nativeTools: [PiNativeTool] = []) {
+         history: [PiChatMessage] = [], mcpServers: [MCPServerConfig] = [], nativeTools: [PiNativeTool] = [],
+         sections: [String: String] = [:]) {
         self.id = id
         self.systemPrompt = systemPrompt
         self.modelId = modelId
@@ -76,16 +80,18 @@ struct PiSessionConfig: Sendable {
         self.history = history
         self.mcpServers = mcpServers
         self.nativeTools = nativeTools
+        self.sections = sections
     }
 }
 
 /// Streamed agent progress for one `PiSession.send` call. The stream finishes after `.agentEnd`.
 enum PiEvent: Sendable, Equatable {
     case textDelta(String)
-    case thinkingDelta(String)
-    case toolStarted(id: String, name: String, arguments: String)
+    /// The model started reasoning before its next output.
+    case thinking
+    case toolPreparing(name: String)
+    case toolStarted(id: String, name: String)
     case toolFinished(id: String, name: String, output: String, isError: Bool)
-    case messageCompleted(String)
     case agentEnd
     case error(String)
 }
@@ -121,12 +127,12 @@ extension PiEvent {
         func str(_ key: String) -> String { dict[key] as? String ?? "" }
         switch type {
         case "textDelta": self = .textDelta(str("delta"))
-        case "thinkingDelta": self = .thinkingDelta(str("delta"))
-        case "toolStarted": self = .toolStarted(id: str("id"), name: str("name"), arguments: str("arguments"))
+        case "thinking": self = .thinking
+        case "toolPreparing": self = .toolPreparing(name: str("name"))
+        case "toolStarted": self = .toolStarted(id: str("id"), name: str("name"))
         case "toolFinished":
             self = .toolFinished(id: str("id"), name: str("name"), output: str("output"),
                                  isError: (dict["isError"] as? Bool) ?? false)
-        case "messageCompleted": self = .messageCompleted(str("text"))
         case "agentEnd": self = .agentEnd
         case "error": self = .error(str("message"))
         default: return nil
@@ -142,6 +148,7 @@ extension PiSessionConfig {
             "systemPrompt": systemPrompt,
             "modelId": modelId,
             "history": history.map { ["role": $0.role.rawValue, "text": $0.text] },
+            "sections": sections,
             "mcpServers": mcpServers.map { $0.bridgeObject() },
             "nativeTools": nativeTools.map { tool -> [String: Any] in
                 let schema = (try? JSONSerialization.jsonObject(with: Data(tool.parameters.utf8))) as? [String: Any]

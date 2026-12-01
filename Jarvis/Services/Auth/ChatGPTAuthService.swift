@@ -19,7 +19,7 @@ final class ChatGPTAuthService {
     private(set) var phase: Phase = .signedOut
     var lastError: String?
 
-    @ObservationIgnored let tokens = TokenStore()
+    @ObservationIgnored let tokens: TokenStore
     @ObservationIgnored private var loginTask: Task<Void, Never>?
     @ObservationIgnored private var webSession: ASWebAuthenticationSession?
     @ObservationIgnored private let presentationProvider = PresentationAnchorProvider()
@@ -28,7 +28,11 @@ final class ChatGPTAuthService {
     var account: ChatGPTAccount? { if case .signedIn(let a) = phase { a } else { nil } }
 
     init() {
-        Task { await restore() }
+        let initial = TokenStore.loadFromKeychain()
+        tokens = TokenStore(initial: initial)
+        if let creds = initial {
+            phase = .signedIn(ChatGPTAccount(accountID: creds.accountID, email: creds.email, planType: creds.planType))
+        }
     }
 
     func restore() async {

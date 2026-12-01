@@ -12,6 +12,7 @@ struct AssistantEditorView: View {
     @Query(sort: \MCPServer.createdAt) private var servers: [MCPServer]
     @Query private var voices: [VoiceProfile]
     @Query(sort: \Skill.name) private var skills: [Skill]
+    @Query private var schedules: [ScheduledTask]
     @State private var confirmDelete = false
 
     static let symbols = ["sparkles", "brain.head.profile", "magnifyingglass", "figure.run", "book.fill",
@@ -108,7 +109,7 @@ struct AssistantEditorView: View {
                 if let voice = selectedVoice {
                     Button("Preview Voice", systemImage: "play.circle") {
                         Task {
-                            await app.voices.preview(VoiceLibraryView.sampleText(for: voice.language, name: assistant.name),
+                            await app.previewVoice(VoiceLibraryView.sampleText(for: voice.language, name: assistant.name),
                                                      voice: voice.reverbVoice, language: voice.language)
                         }
                     }
@@ -167,6 +168,21 @@ struct AssistantEditorView: View {
                 Text("Skills")
             } footer: {
                 Text("Saved procedures the assistant loads when a request matches. Say “make a skill that…” in a conversation to create one, or install from skills.sh.")
+            }
+
+            Section {
+                NavigationLink {
+                    SchedulesView(filterAssistant: assistant)
+                } label: {
+                    let count = schedules.count { $0.assistantID == assistant.id && $0.enabled }
+                    LabeledContent {
+                        Text("\(count)")
+                    } label: {
+                        Label("Scheduled Tasks", systemImage: "calendar.badge.clock")
+                    }
+                }
+            } footer: {
+                Text("Recurring or timed checks \(assistant.name.isEmpty ? "this assistant" : assistant.name) runs on device and sends notifications for.")
             }
 
             Section {
@@ -307,7 +323,7 @@ struct VoicePickerView: View {
             Button {
                 previewing = voice.id
                 Task {
-                    await app.voices.preview(VoiceLibraryView.sampleText(for: voice.language, name: nil),
+                    await app.previewVoice(VoiceLibraryView.sampleText(for: voice.language, name: nil),
                                              voice: voice.reverbVoice, language: voice.language)
                     previewing = nil
                 }

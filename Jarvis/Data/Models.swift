@@ -55,32 +55,8 @@ final class Assistant {
     }
 
     var latestConversation: Conversation? {
-        conversations.max(by: { $0.updatedAt < $1.updatedAt })
+        conversations.newest(by: \.updatedAt)
     }
-}
-
-enum AssistantTint: String, CaseIterable, Codable, Identifiable {
-    case blue, indigo, purple, pink, red, orange, yellow, green, mint, teal, cyan, graphite
-    var id: String { rawValue }
-    /// Refined, slightly desaturated accents (used sparingly: avatar, orb glow, user bubbles).
-    var color: Color {
-        switch self {
-        case .blue: Color(red: 0.24, green: 0.39, blue: 0.87)
-        case .indigo: Color(red: 0.36, green: 0.36, blue: 0.84)
-        case .purple: Color(red: 0.53, green: 0.33, blue: 0.75)
-        case .pink: Color(red: 0.78, green: 0.29, blue: 0.55)
-        case .red: Color(red: 0.84, green: 0.30, blue: 0.31)
-        case .orange: Color(red: 0.88, green: 0.46, blue: 0.20)
-        case .yellow: Color(red: 0.80, green: 0.62, blue: 0.18)
-        case .green: Color(red: 0.22, green: 0.58, blue: 0.40)
-        case .mint: Color(red: 0.16, green: 0.60, blue: 0.55)
-        case .teal: Color(red: 0.12, green: 0.53, blue: 0.60)
-        case .cyan: Color(red: 0.14, green: 0.56, blue: 0.72)
-        case .graphite: Color(red: 0.45, green: 0.47, blue: 0.52)
-        }
-    }
-    /// Kept for call-site compatibility; the background now uses a single hue.
-    var palette: [Color] { [color] }
 }
 
 enum ReasoningEffort: String, CaseIterable, Identifiable {
@@ -168,8 +144,31 @@ final class Conversation {
         self.updatedAt = Date()
     }
 
+    /// Oldest first. Each `createdAt` is read once: a model attribute read is far costlier than a
+    /// comparison, and sorting on the attribute directly reads two per comparison.
     var orderedMessages: [ChatMessage] {
-        messages.sorted { $0.createdAt < $1.createdAt }
+        messages.map { (date: $0.createdAt, message: $0) }.sorted { $0.date < $1.date }.map(\.message)
+    }
+
+    /// The newest message, fetched as a single row so asking for it never loads the whole conversation.
+    var latestMessage: ChatMessage? {
+        guard let modelContext else { return messages.newest(by: \.createdAt) }
+        do { return try modelContext.fetch(ChatMessage.latest(in: id)).first }
+        catch { return messages.newest(by: \.createdAt) }
+    }
+}
+
+extension Sequence {
+    /// The element with the greatest `date` (the first one on ties, like `max(by:)`), reading the
+    /// date once per element instead of twice per comparison.
+    func newest(by date: (Element) -> Date) -> Element? {
+        var best: (element: Element, date: Date)?
+        for element in self {
+            let candidate = date(element)
+            if let current = best, candidate <= current.date { continue }
+            best = (element, candidate)
+        }
+        return best?.element
     }
 }
 
@@ -184,6 +183,25 @@ final class ChatMessage {
     var isError: Bool = false
     var createdAt: Date = Date()
     var conversation: Conversation?
+    /// Compact record of tool results behind this reply, so a rebuilt session can still answer
+    /// follow-ups about them ("tell me more about the second one").
+    var toolContext: String = ""
+    /// The user cut this reply off (spoken or typed barge-in).
+    var wasInterrupted: Bool = false
+    /// `GeneratedFiles` ids of documents the assistant made in this reply.
+    var fileIDs: [String] = []
+    /// `CanvasApp.shortID`s of apps the assistant created or changed in this reply.
+    var appIDs: [String] = []
+    /// Hidden context sent to the agent with this request (e.g. which app the user is looking at).
+    var contextNote: String = ""
+    /// Short label for that context, shown on the request ("Budget app").
+    var contextLabel: String = ""
+    /// Title of the background task that produced this assistant reply, if any.
+    var backgroundTaskTitle: String = ""
+    /// An article or link shared to the assistant with this request (share sheet).
+    var attachmentTitle: String = ""
+    var attachmentURL: String = ""
+    var attachmentText: String = ""
 
     init(role: String, text: String, toolCalls: [String] = [], isError: Bool = false) {
         self.id = UUID()
@@ -195,6 +213,35 @@ final class ChatMessage {
     }
 
     var isUser: Bool { role == "user" }
+
+    static func latest(in conversationID: UUID) -> FetchDescriptor<ChatMessage> {
+        var descriptor = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.conversation?.id == conversationID },
+                                                      sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        descriptor.fetchLimit = 1
+        return descriptor
+    }
+
+    var hasAttachment: Bool { !attachmentURL.isEmpty || !attachmentText.isEmpty }
+
+    /// What the agent sees: the request plus any shared article (page text capped at `articleLimit`).
+    func agentText(articleLimit: Int) -> String {
+        let base = contextNote.isEmpty ? text : "\(contextNote)\n\n\(text)"
+        guard hasAttachment else { return base }
+        var block = "<shared_article"
+        if !attachmentTitle.isEmpty { block += " title=\"\(attachmentTitle.replacingOccurrences(of: "\"", with: "'"))\"" }
+        if !attachmentURL.isEmpty { block += " url=\"\(attachmentURL)\"" }
+        block += ">"
+        let body = attachmentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.isEmpty {
+            block += "\n(Only the link was shared. Use web_fetch to read it.)"
+        } else if body.count > articleLimit {
+            block += "\n" + body.prefix(articleLimit) + "\n[… article truncated; use web_fetch on the url for the rest]"
+        } else {
+            block += "\n" + body
+        }
+        block += "\n</shared_article>"
+        return "\(base)\n\n\(block)"
+    }
 }
 
 // MARK: - MCP
@@ -239,8 +286,6 @@ final class MCPServer {
             headersJSON = String(decoding: data, as: UTF8.self)
         }
     }
-
-
 }
 
 // MARK: - Memory

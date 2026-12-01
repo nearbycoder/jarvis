@@ -7,7 +7,7 @@ enum NativeTools {
 
     /// All built-in tools.
     static func builtIn(session: URLSession = .shared) -> [PiNativeTool] {
-        [webSearch(session: session), webFetch(session: session), currentDateTime()]
+        [webSearch(session: session), webFetch(session: session), imageSearch(session: session), createHTMLFile(), currentDateTime()]
     }
 
     // MARK: web_search
@@ -78,16 +78,28 @@ enum NativeTools {
         return []
     }
 
+    private static let ddgLiteLinkRegex = try! NSRegularExpression(
+        pattern: #"<a[^>]*href="([^"]+)"[^>]*class='result-link'[^>]*>(.*?)</a>"#,
+        options: [.dotMatchesLineSeparators, .caseInsensitive]
+    )
+    private static let ddgLiteSnippetRegex = try! NSRegularExpression(
+        pattern: #"<td class='result-snippet'>(.*?)</td>"#,
+        options: [.dotMatchesLineSeparators, .caseInsensitive]
+    )
+    private static let ddgAnchorRegex = try! NSRegularExpression(
+        pattern: #"<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#,
+        options: [.dotMatchesLineSeparators, .caseInsensitive]
+    )
+    private static let ddgSnippetRegex = try! NSRegularExpression(
+        pattern: #"class="result__snippet"[^>]*>(.*?)</(?:a|div|td)>"#,
+        options: [.dotMatchesLineSeparators, .caseInsensitive]
+    )
+
     /// Parses DuckDuckGo Lite's table layout.
     static func parseDuckDuckGoLite(html: String, limit: Int) -> [SearchResult] {
-        guard let link = try? NSRegularExpression(pattern: #"<a[^>]*href="([^"]+)"[^>]*class='result-link'[^>]*>(.*?)</a>"#,
-                                                  options: [.dotMatchesLineSeparators, .caseInsensitive]),
-              let snippet = try? NSRegularExpression(pattern: #"<td class='result-snippet'>(.*?)</td>"#,
-                                                     options: [.dotMatchesLineSeparators, .caseInsensitive])
-        else { return [] }
         let range = NSRange(html.startIndex..., in: html)
-        let links = link.matches(in: html, range: range)
-        let snippets = snippet.matches(in: html, range: range)
+        let links = ddgLiteLinkRegex.matches(in: html, range: range)
+        let snippets = ddgLiteSnippetRegex.matches(in: html, range: range)
         func group(_ m: NSTextCheckingResult, _ i: Int) -> String {
             Range(m.range(at: i), in: html).map { String(html[$0]) } ?? ""
         }
@@ -109,11 +121,11 @@ enum NativeTools {
         let blocks = html.components(separatedBy: "class=\"result__body")
         var results: [SearchResult] = []
         for block in blocks.dropFirst() {
-            guard let anchor = firstMatch(#"<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#, in: block),
+            guard let anchor = firstMatch(ddgAnchorRegex, in: block),
                   anchor.count == 3 else { continue }
             let href = HTMLText.decodeEntities(anchor[1])
             let title = HTMLText.plain(fromFragment: anchor[2])
-            let snippet = firstMatch(#"class="result__snippet"[^>]*>(.*?)</(?:a|div|td)>"#, in: block)
+            let snippet = firstMatch(ddgSnippetRegex, in: block)
                 .map { HTMLText.plain(fromFragment: $0[1]) } ?? ""
             guard let url = resolveDuckDuckGoLink(href), !url.contains("duckduckgo.com/y.js") else { continue }
             results.append(SearchResult(title: title, url: url, snippet: snippet))
@@ -138,7 +150,7 @@ enum NativeTools {
     static func webFetch(session: URLSession = .shared) -> PiNativeTool {
         PiNativeTool(
             name: "web_fetch",
-            description: "Fetch a web page (http/https) and return its readable text content, title first.",
+            description: "Fetch a web page (http/https) and return its readable text content, title first, plus the page's main images (URLs you can show with markdown).",
             parameters: """
             {"type":"object","properties":{
               "url":{"type":"string","description":"Absolute http(s) URL"},
@@ -166,12 +178,138 @@ enum NativeTools {
             if mime.contains("html") || text.range(of: "<html", options: .caseInsensitive) != nil {
                 let page = HTMLText.readable(fromDocument: text)
                 let body = HTMLText.truncate(page.text, limit: limit)
-                return "URL: \(finalURL)\nTitle: \(page.title)\n\n\(body)"
+                let images = HTMLText.images(inDocument: text, baseURL: response.url ?? url)
+                let imageList = images.isEmpty ? "" : "\nImages:\n" + images.map { "- \($0.alt.isEmpty ? "image" : $0.alt): \($0.url)" }.joined(separator: "\n")
+                return "URL: \(finalURL)\nTitle: \(page.title)\(imageList)\n\n\(body)"
             }
             if mime.hasPrefix("text/") || mime.contains("json") || mime.contains("xml") || mime.isEmpty {
                 return "URL: \(finalURL)\n\n\(HTMLText.truncate(text, limit: limit))"
             }
             return "URL: \(finalURL)\nThe resource is \(mime) (\(data.count) bytes) and has no readable text."
+        }
+    }
+
+    // MARK: image_search
+
+    struct ImageResult: Equatable, Sendable {
+        var title: String
+        var imageURL: String
+        var pageURL: String
+        var description: String
+        var credit: String
+    }
+
+    static func imageSearch(session: URLSession = .shared) -> PiNativeTool {
+        PiNativeTool(
+            name: "image_search",
+            description: """
+            Find freely licensed photos and pictures (Wikimedia Commons) of things, places, animals, people, \
+            artworks and events. Returns direct image URLs. To show one, put ![short description](image URL) \
+            on its own line in your reply.
+            """,
+            parameters: """
+            {"type":"object","properties":{
+              "query":{"type":"string","description":"What to find a picture of, in a few words"},
+              "max_results":{"type":"integer","description":"Number of images (1-8, default 4)"}
+            },"required":["query"]}
+            """
+        ) { arguments in
+            let args = try ToolArguments(arguments)
+            let query = try args.requiredString("query")
+            let limit = min(max(args.int("max_results") ?? 4, 1), 8)
+            let results = try await searchImages(query: query, limit: limit, session: session)
+            if results.isEmpty { return "No pictures found for \"\(query)\". Try a simpler or more general query." }
+            return results.enumerated().map { index, r in
+                var line = "\(index + 1). \(r.title)\n   image: \(r.imageURL)"
+                if !r.description.isEmpty { line += "\n   about: \(r.description)" }
+                if !r.credit.isEmpty { line += "\n   credit: \(r.credit)" }
+                return line
+            }.joined(separator: "\n\n")
+        }
+    }
+
+    static func searchImages(query: String, limit: Int, session: URLSession) async throws -> [ImageResult] {
+        var components = URLComponents(string: "https://commons.wikimedia.org/w/api.php")!
+        components.queryItems = [
+            .init(name: "action", value: "query"), .init(name: "format", value: "json"), .init(name: "formatversion", value: "2"),
+            .init(name: "generator", value: "search"), .init(name: "gsrsearch", value: "\(query) filetype:bitmap"),
+            .init(name: "gsrnamespace", value: "6"), .init(name: "gsrlimit", value: String(limit * 2)),
+            .init(name: "prop", value: "imageinfo"), .init(name: "iiprop", value: "url|size|mime|extmetadata"),
+            .init(name: "iiurlwidth", value: "1280"),
+            .init(name: "iiextmetadatafilter", value: "ImageDescription|Artist|LicenseShortName"),
+        ]
+        var request = URLRequest(url: components.url!)
+        request.setValue("Jarvis/1.0 (open-source iOS voice assistant)", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 20
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ToolError("Image search is unavailable right now.") }
+        struct Reply: Decodable {
+            struct Query: Decodable { var pages: [Page]? }
+            struct Page: Decodable {
+                var title: String
+                var index: Int?
+                var imageinfo: [Info]?
+            }
+            struct Info: Decodable {
+                var url: String
+                var thumburl: String?
+                var descriptionurl: String?
+                var mime: String?
+                var width: Int?
+                var extmetadata: [String: Meta]?
+            }
+            struct Meta: Decodable { var value: String? }
+            var query: Query?
+        }
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        let pages = (reply.query?.pages ?? []).sorted { ($0.index ?? 0) < ($1.index ?? 0) }
+        var results: [ImageResult] = []
+        for page in pages {
+            guard let info = page.imageinfo?.first, let mime = info.mime, ["image/jpeg", "image/png", "image/webp", "image/gif"].contains(mime)
+            else { continue }
+            let meta = info.extmetadata ?? [:]
+            let description = HTMLText.plain(fromFragment: meta["ImageDescription"]?.value ?? "")
+            let artist = HTMLText.plain(fromFragment: meta["Artist"]?.value ?? "")
+            let license = meta["LicenseShortName"]?.value ?? ""
+            var title = page.title.replacingOccurrences(of: "File:", with: "")
+            if let dot = title.lastIndex(of: ".") { title = String(title[..<dot]) }
+            results.append(ImageResult(
+                title: title,
+                imageURL: info.thumburl ?? info.url,
+                pageURL: info.descriptionurl ?? "",
+                description: String(description.prefix(200)),
+                credit: [artist.isEmpty ? nil : String(artist.prefix(80)), license.isEmpty ? nil : license]
+                    .compactMap { $0 }.joined(separator: ", ")))
+            if results.count == limit { break }
+        }
+        return results
+    }
+
+    // MARK: create_html_file
+
+    static func createHTMLFile() -> PiNativeTool {
+        PiNativeTool(
+            name: "create_html_file",
+            description: """
+            Create an HTML document the user can open full screen, scroll, print and share: formatted reports, \
+            itineraries, comparison tables, charts (inline SVG, or a chart library from a CDN), recipes, \
+            checklists, small interactive tools. Pass one complete, self-contained HTML document with inline CSS \
+            that looks good on a phone and in dark mode (prefers-color-scheme). It appears as a card under your \
+            reply; don't paste the HTML into your reply, just say in a sentence what you made.
+            """,
+            parameters: """
+            {"type":"object","properties":{
+              "title":{"type":"string","description":"Short title shown on the card"},
+              "html":{"type":"string","description":"The complete HTML document"}
+            },"required":["title","html"]}
+            """
+        ) { arguments in
+            let args = try ToolArguments(arguments)
+            let title = try args.requiredString("title")
+            let html = try args.requiredString("html")
+            guard html.count < 2_000_000 else { throw ToolError("That document is too large (over 2 MB).") }
+            let file = try GeneratedFiles.saveHTML(title: title, html: html)
+            return "[file:\(file.id)] Created \"\(file.title)\". The user sees it as a card under your reply and can open it."
         }
     }
 
@@ -207,12 +345,16 @@ enum NativeTools {
 
     // MARK: helpers
 
-    static func firstMatch(_ pattern: String, in text: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators, .caseInsensitive]),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+    static func firstMatch(_ regex: NSRegularExpression, in text: String) -> [String]? {
+        guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
         return (0..<match.numberOfRanges).map { i in
             Range(match.range(at: i), in: text).map { String(text[$0]) } ?? ""
         }
+    }
+
+    static func firstMatch(_ pattern: String, in text: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators, .caseInsensitive]) else { return nil }
+        return firstMatch(regex, in: text)
     }
 }
 
@@ -268,14 +410,82 @@ enum HTMLText {
         var text: String
     }
 
+    private static let titleRegex = try! NSRegularExpression(pattern: #"<title[^>]*>(.*?)</title>"#, options: [.dotMatchesLineSeparators, .caseInsensitive])
+    private static let mainRegex = try! NSRegularExpression(pattern: #"<(main|article)\b[^>]*>(.*)</\1>"#, options: [.dotMatchesLineSeparators, .caseInsensitive])
+    private static let bodyRegex = try! NSRegularExpression(pattern: #"<body\b[^>]*>(.*)</body>"#, options: [.dotMatchesLineSeparators, .caseInsensitive])
+    private static let commentRegex = try! NSRegularExpression(pattern: #"<!--.*?-->"#, options: [.dotMatchesLineSeparators])
+    private static let chromeTagRegex = try! NSRegularExpression(
+        pattern: #"<(script|style|noscript|svg|template|iframe|canvas|form|nav|footer|header|aside)\b[^>]*>.*?</\1>"#,
+        options: [.dotMatchesLineSeparators, .caseInsensitive]
+    )
+    private static let listItemRegex = try! NSRegularExpression(pattern: #"<li\b[^>]*>"#, options: [.caseInsensitive])
+    private static let breakRegex = try! NSRegularExpression(pattern: #"<(br|hr)\b[^>]*>"#, options: [.caseInsensitive])
+    private static let blockTagRegex = try! NSRegularExpression(
+        pattern: #"</?(p|div|section|article|h[1-6]|tr|table|ul|ol|blockquote|pre|dl|dt|dd)\b[^>]*>"#,
+        options: [.caseInsensitive]
+    )
+    private static let anyTagRegex = try! NSRegularExpression(pattern: #"<[^>]+>"#)
+    // ICU syntax: `\x{00a0}`, not Swift's `\u{00a0}` (that pattern fails to compile and `try!` traps).
+    private static let horizontalSpaceRegex = try! NSRegularExpression(pattern: #"[ \t\x{00a0}]+"#)
+    private static let whitespaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
+    private static let entityRegex = try! NSRegularExpression(pattern: "&(#x?[0-9a-fA-F]+|[a-zA-Z]+);")
+
+    private static func replacing(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+        regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    }
+
+    private static let ogImageRegex = try! NSRegularExpression(
+        pattern: #"<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)(?::src)?["'][^>]*>"#, options: [.caseInsensitive])
+    private static let contentAttrRegex = try! NSRegularExpression(pattern: #"content=["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let imgTagRegex = try! NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: [.caseInsensitive])
+    private static let srcAttrRegex = try! NSRegularExpression(pattern: #"\s(?:data-src|src)=["']([^"']+)["']"#, options: [.caseInsensitive])
+    private static let altAttrRegex = try! NSRegularExpression(pattern: #"\salt=["']([^"']*)["']"#, options: [.caseInsensitive])
+    private static let sizeAttrRegex = try! NSRegularExpression(pattern: #"\s(?:width|height)=["']?(\d+)"#, options: [.caseInsensitive])
+
+    /// The page's lead image (og:image) and its main content images, as absolute URLs (at most `limit`).
+    static func images(inDocument html: String, baseURL: URL, limit: Int = 6) -> [(alt: String, url: String)] {
+        var found: [(alt: String, url: String)] = []
+        var seen = Set<String>()
+        func add(_ raw: String, alt: String) {
+            let decoded = decodeEntities(raw)
+            guard let url = URL(string: decoded, relativeTo: baseURL)?.absoluteURL,
+                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return }
+            let lower = url.absoluteString.lowercased()
+            let path = url.path().lowercased()
+            if path.hasSuffix(".svg") || path.hasSuffix(".ico") { return }
+            for junk in ["logo", "icon", "avatar", "sprite", "pixel", "spacer", "badge", "tracking", "1x1", "blank."] where lower.contains(junk) { return }
+            guard seen.insert(url.absoluteString).inserted else { return }
+            found.append((alt: plain(fromFragment: alt), url: url.absoluteString))
+        }
+        let full = NSRange(html.startIndex..., in: html)
+        if let meta = ogImageRegex.firstMatch(in: html, range: full), let tag = Range(meta.range, in: html),
+           let content = NativeTools.firstMatch(contentAttrRegex, in: String(html[tag]))?[1] {
+            add(content, alt: NativeTools.firstMatch(titleRegex, in: html)?[1] ?? "")
+        }
+        var body = html
+        if let main = NativeTools.firstMatch(mainRegex, in: html), main.count == 3 { body = main[2] }
+        else if let b = NativeTools.firstMatch(bodyRegex, in: html) { body = b[1] }
+        for match in imgTagRegex.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
+            guard found.count < limit, let range = Range(match.range, in: body) else { break }
+            let tag = String(body[range])
+            guard let src = NativeTools.firstMatch(srcAttrRegex, in: tag)?[1], !src.hasPrefix("data:") else { continue }
+            // Skip tiny images (icons, trackers) when the size is declared.
+            let sizes = sizeAttrRegex.matches(in: tag, range: NSRange(tag.startIndex..., in: tag))
+                .compactMap { Range($0.range(at: 1), in: tag).flatMap { Int(tag[$0]) } }
+            if let smallest = sizes.min(), smallest < 120 { continue }
+            add(src, alt: NativeTools.firstMatch(altAttrRegex, in: tag)?[1] ?? "")
+        }
+        return Array(found.prefix(limit))
+    }
+
     static func readable(fromDocument html: String) -> Page {
-        let title = NativeTools.firstMatch(#"<title[^>]*>(.*?)</title>"#, in: html).map { plain(fromFragment: $0[1]) } ?? ""
+        let title = NativeTools.firstMatch(titleRegex, in: html).map { plain(fromFragment: $0[1]) } ?? ""
         var body = html
         // Prefer <main>/<article> when present.
-        if let main = NativeTools.firstMatch(#"<(main|article)\b[^>]*>(.*)</\1>"#, in: body), main.count == 3,
+        if let main = NativeTools.firstMatch(mainRegex, in: body), main.count == 3,
            main[2].count > 500 {
             body = main[2]
-        } else if let b = NativeTools.firstMatch(#"<body\b[^>]*>(.*)</body>"#, in: body) {
+        } else if let b = NativeTools.firstMatch(bodyRegex, in: body) {
             body = b[1]
         }
         return Page(title: title, text: plain(fromFragment: body, keepBlocks: true))
@@ -283,23 +493,20 @@ enum HTMLText {
 
     static func plain(fromFragment html: String, keepBlocks: Bool = false) -> String {
         var s = html
-        let removals = [
-            #"<!--.*?-->"#,
-            #"<(script|style|noscript|svg|template|iframe|canvas|form|nav|footer|header|aside)\b[^>]*>.*?</\1>"#,
-        ]
-        for pattern in removals { s = s.replacingOccurrences(of: pattern, with: " ", options: [.regularExpression, .caseInsensitive]) }
-        if keepBlocks {
-            s = s.replacingOccurrences(of: #"<li\b[^>]*>"#, with: "\n• ", options: [.regularExpression, .caseInsensitive])
-            s = s.replacingOccurrences(of: #"<(br|hr)\b[^>]*>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
-            s = s.replacingOccurrences(of: #"</?(p|div|section|article|h[1-6]|tr|table|ul|ol|blockquote|pre|dl|dt|dd)\b[^>]*>"#,
-                                       with: "\n", options: [.regularExpression, .caseInsensitive])
+        if s.contains("<!--") { s = replacing(commentRegex, in: s, with: " ") }
+        if s.contains("<") {
+            s = replacing(chromeTagRegex, in: s, with: " ")
+            if keepBlocks {
+                s = replacing(listItemRegex, in: s, with: "\n• ")
+                s = replacing(breakRegex, in: s, with: "\n")
+                s = replacing(blockTagRegex, in: s, with: "\n")
+            }
+            s = replacing(anyTagRegex, in: s, with: " ")
         }
-        s = s.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
         s = decodeEntities(s)
         if keepBlocks {
             let lines = s.components(separatedBy: .newlines)
-                .map { $0.replacingOccurrences(of: #"[ \t\u{00a0}]+"#, with: " ", options: .regularExpression)
-                    .trimmingCharacters(in: .whitespaces) }
+                .map { replacing(horizontalSpaceRegex, in: $0, with: " ").trimmingCharacters(in: .whitespaces) }
             var out: [String] = []
             for line in lines {
                 if line.isEmpty {
@@ -310,7 +517,7 @@ enum HTMLText {
             }
             return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        return replacing(whitespaceRegex, in: s, with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -322,11 +529,11 @@ enum HTMLText {
 
     static func decodeEntities(_ text: String) -> String {
         guard text.contains("&") else { return text }
-        guard let regex = try? NSRegularExpression(pattern: "&(#x?[0-9a-fA-F]+|[a-zA-Z]+);") else { return text }
         let ns = text as NSString
         var result = ""
+        result.reserveCapacity(text.count)
         var last = 0
-        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+        for match in entityRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
             result += ns.substring(with: NSRange(location: last, length: match.range.location - last))
             let name = ns.substring(with: match.range(at: 1))
             var replacement: String?

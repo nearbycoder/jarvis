@@ -10,7 +10,12 @@ hidden WKWebView. The built output is committed, so Xcode builds need no Node.
 npm ci
 npm run build        # minified; MINIFY=0 npm run build for a readable bundle
 npm run typecheck
+npm test             # Node 25+; exercise the committed bundle with local mock servers
 ```
+
+The harness checks assistant replies, interruptions, tool calls and large streamed tool lists.
+Run `npm test -- --json stats.json` for per-turn bridge traffic and timings.
+Use `--bundle PATH` to repeat the same workloads against a previously built bundle.
 
 * `src/main.ts` – `window.jarvis` API (init, listModels, createSession, prompt, abort,
   closeSession, probeMcp) and agent-event → bridge-event mapping.

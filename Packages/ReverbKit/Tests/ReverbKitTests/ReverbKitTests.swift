@@ -65,6 +65,8 @@ import Testing
         #expect(narrator.frames == 192)
         #expect(narrator.codes.count == 8 * 192)
         #expect(narrator.speechFrames == 192)
+        let names = try ReverbResources.presetVoiceNames()
+        #expect(names == voices.map(\.name))
     }
 
     @Test func jsonRoundTripKeepsSnakeCaseKeys() throws {
@@ -90,6 +92,12 @@ import Testing
         #expect(chunks.allSatisfy { $0.split(separator: " ").count <= 3 })
     }
 
+    @Test func partitionRetainsQuotedAndMultilingualBoundaries() {
+        let text = "One two!” Three four, five six. 七。 八 九"
+        let chunks = ReverbText.partition(text, maxDuration: 3, duration: { Double($0.split(separator: " ").count) })
+        #expect(chunks == ["One two!”", "Three four,", "five six. 七。", "八 九"])
+    }
+
     @Test func pauses() {
         #expect(ReverbText.pauseAfter("Done.") == 0.375)
         #expect(ReverbText.pauseAfter("Really?\"") == 0.5)
@@ -104,6 +112,9 @@ import Testing
         #expect(n.normalize("the 21st time in 1999", language: "en") == "the twenty-first time in nineteen ninety-nine")
         #expect(n.normalize("23 Grad", language: "de") == "dreiundzwanzig Grad")
         #expect(n.normalize("Hi 🙂", language: "en") == "Hi")
+        #expect(n.normalize("Dr. Smith drove 100 km/h & 5kg.", language: "en") == "Doctor Smith drove one hundred kilometers per hour and five kilograms.")
+        #expect(n.normalize("Visit https://example.com or a@b.com.", language: "en") == "Visit example dot com or a at b dot com.")
+        #expect(n.normalize("Good morning. No numbers here.", language: "en") == "Good morning. No numbers here.")
     }
 
     @Test func prepareDropsBrackets() {
@@ -112,6 +123,14 @@ import Testing
 }
 
 @Suite struct AudioTests {
+    @Test func wavEncodesClippedLittleEndianSamples() {
+        let wav = ReverbAudio.wavData([-2, -0.5, 0, 0.5, 2])
+        #expect(wav.count == 54)
+        #expect(Array(wav[40..<44]) == [10, 0, 0, 0])
+        #expect(Array(wav.dropFirst(44)) == [0x01, 0x80, 0x01, 0xc0, 0, 0, 0xff, 0x3f, 0xff, 0x7f])
+        #expect(ReverbAudio.wavData([]).count == 44)
+    }
+
     @Test func trimSilenceKeepsSpeechWithMargin() {
         let sr = Reverb.sampleRate
         var audio = [Float](repeating: 0, count: Int(sr))                  // 1 s silence

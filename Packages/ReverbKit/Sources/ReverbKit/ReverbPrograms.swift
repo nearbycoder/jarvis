@@ -73,24 +73,42 @@ final class ReverbBackboneProgram {
 final class ReverbCodecDecoder {
     private let module: Module
     let frames = 4...1024
+    private let paddedCapacity: Int
+    private let paddedBuffer: UnsafeMutableBufferPointer<Int64>
 
     init(url: URL) throws {
         module = Module(filePath: url.path, loadMode: .mmap)
+        paddedCapacity = Reverb.codebooks * frames.upperBound
+        paddedBuffer = UnsafeMutableBufferPointer<Int64>.allocate(capacity: paddedCapacity)
+        paddedBuffer.initialize(repeating: 0)
         do {
             try module.load()
             try module.load("forward")
         } catch {
+            paddedBuffer.deallocate()
             throw ReverbError.runtime("Cannot load the codec decoder: \(error.localizedDescription)")
         }
     }
 
+    deinit {
+        paddedBuffer.deallocate()
+    }
+
     /// `[8, frames]` codes → `frames × 960` samples at 24 kHz.
     func decode(_ codes: [Int64], frames: Int) throws -> [Float] {
-        try withPaddedTensor(codes, capacity: Reverb.codebooks * self.frames.upperBound, shape: [Reverb.codebooks, frames]) { input in
-            let outputs = try module.forward(input)
-            guard let audio: Tensor<Float> = outputs.first?.tensor() else { throw ReverbError.runtime("decoder returned no audio") }
-            return audio.scalars()
+        precondition(codes.count <= paddedCapacity)
+        codes.withUnsafeBufferPointer { src in
+            if let base = src.baseAddress {
+                paddedBuffer.baseAddress!.update(from: base, count: codes.count)
+            }
         }
+        if codes.count < paddedCapacity {
+            paddedBuffer.baseAddress!.advanced(by: codes.count).update(repeating: 0, count: paddedCapacity - codes.count)
+        }
+        let tensor = Tensor<Int64>(bytesNoCopy: UnsafeMutableRawPointer(paddedBuffer.baseAddress!), shape: [Reverb.codebooks, frames])
+        let outputs = try module.forward(tensor)
+        guard let audio: Tensor<Float> = outputs.first?.tensor() else { throw ReverbError.runtime("decoder returned no audio") }
+        return audio.scalars()
     }
 }
 

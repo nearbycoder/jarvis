@@ -23,9 +23,11 @@ final class PiFetchProxy: NSObject {
 
     private final class Entry {
         let id: String
-        var head: CheckedContinuation<Head, Error>?
-        init(id: String, head: CheckedContinuation<Head, Error>) {
+        let task: URLSessionDataTask
+        var head: ((Result<Head, Error>) -> Void)?
+        init(id: String, task: URLSessionDataTask, head: @escaping (Result<Head, Error>) -> Void) {
             self.id = id
+            self.task = task
             self.head = head
         }
     }
@@ -43,13 +45,14 @@ final class PiFetchProxy: NSObject {
 
     func invalidate() {
         session.invalidateAndCancel()
-        for entry in tasks.values { entry.head?.resume(throwing: CancellationError()) }
+        for entry in tasks.values { entry.head?(.failure(CancellationError())) }
         tasks.removeAll()
         idToTask.removeAll()
     }
 
-    /// Starts a request and resolves once response headers arrive. The body follows via callbacks.
-    func start(id: String, url: URL, method: String, headers: [(String, String)], body: Data?) async throws -> Head {
+    /// Registers synchronously so a following fetchAbort can cancel before the headers arrive.
+    func start(id: String, url: URL, method: String, headers: [(String, String)], body: Data?,
+               onHead: @escaping (Result<Head, Error>) -> Void) {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 600
@@ -62,20 +65,16 @@ final class PiFetchProxy: NSObject {
         }
         if let body, !body.isEmpty { request.httpBody = body }
         let task = session.dataTask(with: request)
-        return try await withCheckedThrowingContinuation { continuation in
-            tasks[task.taskIdentifier] = Entry(id: id, head: continuation)
-            idToTask[id] = task.taskIdentifier
-            task.resume()
-        }
+        tasks[task.taskIdentifier] = Entry(id: id, task: task, head: onHead)
+        idToTask[id] = task.taskIdentifier
+        task.resume()
     }
 
     func cancel(id: String) {
         guard let identifier = idToTask.removeValue(forKey: id) else { return }
-        session.getAllTasks { all in
-            all.first { $0.taskIdentifier == identifier }?.cancel()
-        }
         if let entry = tasks.removeValue(forKey: identifier) {
-            entry.head?.resume(throwing: CancellationError())
+            entry.task.cancel()
+            entry.head?(.failure(CancellationError()))
             entry.head = nil
         }
     }
@@ -96,7 +95,7 @@ final class PiFetchProxy: NSObject {
         let head = Head(status: status,
                         statusText: HTTPURLResponse.localizedString(forStatusCode: status),
                         headers: headers)
-        entry.head?.resume(returning: head)
+        entry.head?(.success(head))
         entry.head = nil
     }
 
@@ -109,7 +108,7 @@ final class PiFetchProxy: NSObject {
         guard let entry = tasks.removeValue(forKey: taskID) else { return }
         idToTask.removeValue(forKey: entry.id)
         if let head = entry.head {
-            head.resume(throwing: error ?? URLError(.badServerResponse))
+            head(.failure(error ?? URLError(.badServerResponse)))
             entry.head = nil
             return
         }

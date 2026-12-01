@@ -24,7 +24,7 @@ import {
 } from "@earendil-works/pi-mcp";
 import {
   type BridgeEvent,
-  bridgedFetch,
+  mcpFetch,
   fetchChunk,
   fetchEnd,
   fetchError,
@@ -37,6 +37,8 @@ import {
 const RUNTIME_VERSION = "1.0.0";
 const PROVIDER_ID = "openai-codex";
 const TOOL_OUTPUT_LIMIT = 20_000;
+/** Longest a session start waits for one MCP server to connect and list its tools. */
+const MCP_CONNECT_TIMEOUT_MS = 15_000;
 
 // ---------------------------------------------------------------------------------------------
 // Types shared with Swift (keep in sync with PiBridgeTypes.swift).
@@ -44,8 +46,6 @@ const TOOL_OUTPUT_LIMIT = 20_000;
 interface InitOptions {
   /** Debug/test only: override the Codex backend base URL (default https://chatgpt.com/backend-api). */
   baseUrl?: string;
-  /** App identity sent as the codex `originator` / attribution. */
-  appName?: string;
 }
 
 interface ChatMessage {
@@ -75,6 +75,8 @@ interface SessionConfig {
   history?: ChatMessage[];
   mcpServers?: McpServerConfig[];
   nativeTools?: NativeToolSpec[];
+  /** Named prompt sections (e.g. memory, skills) that can later be replaced with updateSections. */
+  sections?: Record<string, string>;
 }
 
 interface ModelInfo {
@@ -88,8 +90,13 @@ interface Session {
   id: string;
   agent: Agent;
   mcpClients: McpClient[];
+  /** Swift replaces its event stream for every send, including steering an active run. */
+  turn: number;
+  requestedTurn: number;
+  cancelledThrough: number;
+  /** Section updates received while a run was streaming; applied before the next prompt. */
+  pendingSections?: Record<string, string | null>;
   unsubscribe: () => void;
-  running?: Promise<void>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -147,15 +154,8 @@ function findModel(id: string): Model<"openai-codex-responses"> {
 
 const sessions = new Map<string, Session>();
 
-function emit(sessionId: string, event: BridgeEvent) {
-  notify({ op: "event", sessionId, event });
-}
-
-function textOf(message: AssistantMessage): string {
-  return message.content
-    .filter((c): c is { type: "text"; text: string } => c.type === "text")
-    .map((c) => c.text)
-    .join("");
+function emit(sessionId: string, turn: number, event: BridgeEvent) {
+  notify({ op: "event", sessionId, turn, event });
 }
 
 function contentToText(content: readonly { type: string; text?: string; mimeType?: string }[] | undefined): string {
@@ -170,6 +170,14 @@ function truncate(text: string, limit = TOOL_OUTPUT_LIMIT): string {
   const head = Math.floor(limit * 0.7);
   const tail = limit - head;
   return `${text.slice(0, head)}\n…[${text.length - limit} characters truncated]…\n${text.slice(-tail)}`;
+}
+
+function applyPendingSections(session: Session) {
+  const pending = session.pendingSections;
+  if (!pending || Object.keys(pending).length === 0) return;
+  session.pendingSections = undefined;
+  const update = { role: "system", content: "", sections: pending, timestamp: Date.now() } as AgentMessage;
+  session.agent.state.messages = [...session.agent.state.messages, update];
 }
 
 function historyToMessages(history: ChatMessage[], model: Model<"openai-codex-responses">): AgentMessage[] {
@@ -200,41 +208,84 @@ function historyToMessages(history: ChatMessage[], model: Model<"openai-codex-re
     });
 }
 
+/** Rejects as soon as `signal` aborts instead of waiting for `promise` to settle. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined, cancel: () => void): Promise<T> {
+  if (!signal) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      cancel();
+      reject(new Error("Operation aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 function nativeTool(sessionId: string, spec: NativeToolSpec): AgentTool<any> {
   return {
     name: spec.name,
     label: spec.name,
     description: spec.description,
     parameters: { type: "object", properties: {}, ...spec.parameters },
-    execute: async (toolCallId, params) => {
-      const reply = await post<{ output: string; isError: boolean }>({
-        op: "tool",
-        sessionId,
-        callId: toolCallId,
-        name: spec.name,
-        arguments: JSON.stringify(params ?? {}),
-      });
-      const output = truncate(reply?.output ?? "");
-      if (reply?.isError) throw new Error(output || `${spec.name} failed`);
+    execute: async (toolCallId, params, signal) => {
+      // An interrupted run ends now; it doesn't sit out a slow native tool (a page fetch, an app call).
+      signal?.throwIfAborted();
+      const session = sessions.get(sessionId);
+      if (!session) throw new Error("Session closed");
+      const call = { sessionId, turn: session.turn, callId: toolCallId };
+      const reply = await abortable(
+        post<{ output: string; isError: boolean }>({
+          op: "tool",
+          ...call,
+          name: spec.name,
+          arguments: JSON.stringify(params ?? {}),
+        }),
+        signal,
+        () => notify({ op: "toolAbort", ...call }),
+      );
+      const result = reply?.output ?? "";
+      if (reply?.isError) throw new Error(truncate(result) || `${spec.name} failed`);
+      // WebMCP callers need complete JSON, including properties in the middle of large schemas.
+      const structured = spec.name === "list_app_tools" || spec.name === "call_app_tool";
+      if (structured && result.length > 128_000) {
+        throw new Error("The app's response was too large. Inspect its current state before retrying an action.");
+      }
+      const output = structured ? result : truncate(result);
       return { content: [{ type: "text", text: output }], details: undefined };
     },
   };
 }
 
-async function connectMcp(server: McpServerConfig): Promise<McpClient> {
+type McpToolList = Awaited<ReturnType<McpClient["listTools"]>>;
+
+async function connectAndList(server: McpServerConfig): Promise<{ client: McpClient; tools: McpToolList }> {
   const client = new McpClient({ name: "jarvis", version: RUNTIME_VERSION });
   const transport = new StreamableHttpTransport({
     url: server.url,
     headers: server.headers ?? {},
-    fetch: bridgedFetch as typeof fetch,
+    fetch: mcpFetch as typeof fetch,
     openGetStream: false,
   });
-  await client.connect(transport);
-  return client;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no response within ${MCP_CONNECT_TIMEOUT_MS / 1000} s`)), MCP_CONNECT_TIMEOUT_MS);
+  });
+  const attempt = (async () => {
+    await client.connect(transport);
+    return { client, tools: await client.listTools() };
+  })();
+  try {
+    return await Promise.race([attempt, deadline]);
+  } catch (error) {
+    void client.close().catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-async function mcpTools(server: McpServerConfig, client: McpClient, taken: Set<string>): Promise<AgentTool<any>[]> {
-  const tools = await client.listTools();
+/** Names and wraps a server's tools. Naming runs in server order so collisions resolve the same way every time. */
+function mcpTools(server: McpServerConfig, client: McpClient, tools: McpToolList, taken: Set<string>): AgentTool<any>[] {
   return tools.map((tool) => {
     const name = createMcpToolName(server.name || server.id, tool.name, (n) => taken.has(n));
     taken.add(name);
@@ -255,12 +306,48 @@ async function mcpTools(server: McpServerConfig, client: McpClient, taken: Set<s
 
 function subscribe(session: Session) {
   const sid = session.id;
-  return session.agent.subscribe((event: AgentEvent) => {
+  // Deliver the first text immediately, then combine rapid deltas into at most one IPC every
+  // 32 ms. Flush at message/tool boundaries so the last words arrive before the next event.
+  const interval = 32;
+  let pendingText = "";
+  let textTurn = session.turn;
+  let lastSent = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flushText = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!pendingText) return;
+    emit(sid, textTurn, { type: "textDelta", delta: pendingText });
+    pendingText = "";
+    lastSent = performance.now();
+  };
+  const unsubscribe = session.agent.subscribe((event: AgentEvent) => {
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+      if (textTurn !== session.turn) {
+        flushText();
+        lastSent = -Infinity;
+      }
+      textTurn = session.turn;
+      pendingText += event.assistantMessageEvent.delta;
+      const remaining = interval - (performance.now() - lastSent);
+      if (remaining <= 0) flushText();
+      else timer ??= setTimeout(flushText, remaining);
+      return;
+    }
+    if (pendingText) flushText();
     switch (event.type) {
       case "message_update": {
         const e = event.assistantMessageEvent;
-        if (e.type === "text_delta") emit(sid, { type: "textDelta", delta: e.delta });
-        else if (e.type === "thinking_delta") emit(sid, { type: "thinkingDelta", delta: e.delta });
+        if (e.type === "text_start") {
+          lastSent = -Infinity;
+        } else if (e.type === "thinking_start") {
+          emit(sid, session.turn, { type: "thinking" });
+        } else if (e.type === "toolcall_start") {
+          const part = e.partial?.content?.[e.contentIndex];
+          if (part && part.type === "toolCall" && typeof part.name === "string" && part.name.length > 0) {
+            emit(sid, session.turn, { type: "toolPreparing", name: part.name });
+          }
+        }
         break;
       }
       case "message_end": {
@@ -268,23 +355,16 @@ function subscribe(session: Session) {
         if (message.role !== "assistant") break;
         const assistant = message as AssistantMessage;
         if (assistant.stopReason === "error") {
-          emit(sid, { type: "error", message: assistant.errorMessage ?? "The model request failed" });
-        } else if (assistant.stopReason !== "aborted") {
-          const text = textOf(assistant);
-          if (text.length > 0) emit(sid, { type: "messageCompleted", text });
+          emit(sid, session.turn, { type: "error", message: assistant.errorMessage ?? "The model request failed" });
         }
         break;
       }
       case "tool_execution_start":
-        emit(sid, {
-          type: "toolStarted",
-          id: event.toolCallId,
-          name: event.toolName,
-          arguments: JSON.stringify(event.args ?? {}),
-        });
+        // Arguments stay on this side: they can be a whole HTML document and the host only shows the name.
+        emit(sid, session.turn, { type: "toolStarted", id: event.toolCallId, name: event.toolName });
         break;
       case "tool_execution_end":
-        emit(sid, {
+        emit(sid, session.turn, {
           type: "toolFinished",
           id: event.toolCallId,
           name: event.toolName,
@@ -293,12 +373,16 @@ function subscribe(session: Session) {
         });
         break;
       case "agent_end":
-        emit(sid, { type: "agentEnd" });
+        emit(sid, session.turn, { type: "agentEnd" });
         break;
       default:
         break;
     }
   });
+  return () => {
+    clearTimeout(timer);
+    unsubscribe();
+  };
 }
 
 async function closeSessionInternal(id: string) {
@@ -347,26 +431,38 @@ const api = {
     const taken = new Set<string>((config.nativeTools ?? []).map((t) => t.name));
     const tools: AgentTool<any>[] = (config.nativeTools ?? []).map((t) => nativeTool(config.id, t));
 
-    for (const server of config.mcpServers ?? []) {
-      try {
-        const client = await connectMcp(server);
-        mcpClients.push(client);
-        tools.push(...(await mcpTools(server, client, taken)));
-      } catch (error) {
+    // Connect every MCP server at once, each with a deadline: a slow or dead server costs the
+    // session start at most that long and is reported as unavailable instead of stalling the reply.
+    const servers = config.mcpServers ?? [];
+    const connected = await Promise.allSettled(servers.map(connectAndList));
+    connected.forEach((result, i) => {
+      const server = servers[i];
+      if (result.status === "fulfilled") {
+        mcpClients.push(result.value.client);
+        tools.push(...mcpTools(server, result.value.client, result.value.tools, taken));
+      } else {
+        const error = result.reason;
         const message = `MCP server "${server.name}" unavailable: ${error instanceof Error ? error.message : String(error)}`;
         warnings.push(message);
         log("warn", message);
       }
-    }
+    });
 
     const reasoning = config.reasoning && model.reasoning ? config.reasoning : "off";
+    const history = historyToMessages(config.history ?? [], model);
+    const sections = config.sections && Object.keys(config.sections).length > 0 ? config.sections : undefined;
+    // With sections, the leading system message carries the base prompt plus named sections that
+    // later system messages can replace by name — the transcript (and prompt cache) survive updates.
+    const leading: AgentMessage | undefined = sections
+      ? ({ role: "system", content: config.systemPrompt, sections, timestamp: Date.now() - (history.length + 1) * 1000 } as AgentMessage)
+      : undefined;
     const agent = new Agent({
       initialState: {
-        systemPrompt: config.systemPrompt,
+        ...(leading ? {} : { systemPrompt: config.systemPrompt }),
         model,
         thinkingLevel: reasoning as never,
         tools,
-        messages: historyToMessages(config.history ?? [], model),
+        messages: leading ? [leading, ...history] : history,
       },
       streamFn: getModels().streamSimple.bind(getModels()),
       sessionId: config.id,
@@ -374,35 +470,55 @@ const api = {
       identity: { attribution: { name: "jarvis", url: "https://github.com/earendil-works/pi" } },
     } as ConstructorParameters<typeof Agent>[0]);
 
-    const session: Session = { id: config.id, agent, mcpClients, unsubscribe: () => {} };
+    const session: Session = { id: config.id, agent, mcpClients, turn: 0, requestedTurn: 0, cancelledThrough: 0, unsubscribe: () => {} };
     session.unsubscribe = subscribe(session);
     sessions.set(config.id, session);
     return { sessionId: config.id, tools: tools.map((t) => t.name), warnings };
   },
 
-  /** Starts a run and returns immediately; progress arrives as bridge events, ending with agentEnd. */
-  prompt({ sessionId, text }: { sessionId: string; text: string }) {
+  /** Replaces named prompt sections in place (memory, skills…) without rebuilding the session. */
+  updateSections({ sessionId, sections }: { sessionId: string; sections: Record<string, string | null> }) {
     const session = sessions.get(sessionId);
     if (!session) throw new Error(`Unknown session ${sessionId}`);
+    session.pendingSections = { ...(session.pendingSections ?? {}), ...sections };
+    if (!session.agent.state.isStreaming) applyPendingSections(session);
+    return true;
+  },
+
+  /** Starts a run and returns once it is under way; progress arrives as bridge events, ending with agentEnd. */
+  async prompt({ sessionId, turn, text }: { sessionId: string; turn: number; text: string }) {
+    const session = sessions.get(sessionId);
+    if (!session) throw new Error(`Unknown session ${sessionId}`);
+    if (turn <= session.cancelledThrough || turn < session.requestedTurn) return { queued: false };
+    session.requestedTurn = turn;
+    // A run that was just interrupted is still unwinding. Steering it would hand this request to a
+    // run that is about to end and the request would be lost, so let it finish first.
+    if (session.agent.signal?.aborted) {
+      await session.agent.waitForIdle();
+      if (sessions.get(sessionId) !== session || session.requestedTurn !== turn || turn <= session.cancelledThrough) return { queued: false };
+    }
+    session.turn = turn;
+    if (!session.agent.state.isStreaming) applyPendingSections(session);
     if (session.agent.state.isStreaming) {
       // Barge-in while a run is active: steer the running agent.
       session.agent.steer({ role: "user", content: text, timestamp: Date.now() });
       return { queued: true };
     }
-    session.running = session.agent
-      .prompt(text)
-      .catch((error: unknown) => {
-        emit(sessionId, { type: "error", message: error instanceof Error ? error.message : String(error) });
-        emit(sessionId, { type: "agentEnd" });
-      })
-      .finally(() => {
-        session.running = undefined;
-      });
+    void session.agent.prompt(text).catch((error: unknown) => {
+      emit(sessionId, session.turn, { type: "error", message: error instanceof Error ? error.message : String(error) });
+      emit(sessionId, session.turn, { type: "agentEnd" });
+    });
     return { queued: false };
   },
 
-  abort({ sessionId }: { sessionId: string }) {
-    sessions.get(sessionId)?.agent.abort();
+  abort({ sessionId, turn }: { sessionId: string; turn: number }) {
+    const session = sessions.get(sessionId);
+    if (session && turn >= session.requestedTurn) {
+      session.cancelledThrough = turn;
+      session.agent.clearAllQueues();
+      session.agent.abort();
+      if (session.turn !== turn) emit(sessionId, turn, { type: "agentEnd" });
+    }
     return true;
   },
 
@@ -412,9 +528,8 @@ const api = {
   },
 
   async probeMcp(server: McpServerConfig): Promise<{ name: string; description: string }[]> {
-    const client = await connectMcp(server);
+    const { client, tools } = await connectAndList(server);
     try {
-      const tools = await client.listTools();
       return tools.map((t) => ({ name: t.name, description: t.description ?? t.title ?? "" }));
     } finally {
       await client.close().catch(() => {});

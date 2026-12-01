@@ -8,11 +8,14 @@ actor TokenStore {
     private var credentials: OAuthCredentials?
     private var refreshTask: Task<OAuthCredentials, Error>?
 
-    init() {
-        if let data = Keychain.load(account: Self.keychainAccount),
-           let creds = try? JSONDecoder().decode(OAuthCredentials.self, from: data) {
-            credentials = creds
-        }
+    static func loadFromKeychain() -> OAuthCredentials? {
+        guard let data = Keychain.load(account: keychainAccount),
+              let creds = try? JSONDecoder().decode(OAuthCredentials.self, from: data) else { return nil }
+        return creds
+    }
+
+    init(initial: OAuthCredentials? = TokenStore.loadFromKeychain()) {
+        credentials = initial
     }
 
     var current: OAuthCredentials? { credentials }

@@ -30,7 +30,7 @@ struct VoiceLibraryView: View {
             Section {
                 if custom.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Clone any voice from 3–15 seconds of clean speech. Cloning and speech generation run entirely on this device.")
+                        Text("Clone any voice from 3–20 seconds of clean speech. Cloning and speech generation run entirely on this device.")
                             .font(.subheadline).foregroundStyle(.secondary)
                         HStack {
                             Button("Record", systemImage: "mic.fill") { cloneSource = .record }
@@ -107,13 +107,8 @@ struct VoiceLibraryView: View {
             Button {
                 previewing = voice.id
                 Task {
-                    // Instant: decode the voice's own reference clip; otherwise speak a sample line.
-                    let played: Bool
-                    if let reverb = voice.reverbVoice { played = await app.voices.playReference(reverb) } else { played = false }
-                    if !played {
-                        await app.voices.preview(Self.sampleText(for: voice.language, name: nil),
-                                                 voice: voice.reverbVoice, language: voice.language)
-                    }
+                    await app.previewVoice(Self.sampleText(for: voice.language, name: nil),
+                                           voice: voice.reverbVoice, language: voice.language, preferReference: true)
                     previewing = nil
                 }
             } label: {

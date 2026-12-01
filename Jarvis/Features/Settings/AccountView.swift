@@ -131,6 +131,7 @@ struct AccountView: View {
                 LabeledContent("Plan", value: account.planLabel)
                 LabeledContent("Account", value: String(account.accountID.prefix(8)) + "…")
                 Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    app.activeConversation?.stopEverything()
                     Task { await app.auth.signOut() }
                 }
                 .buttonStyle(.glass)

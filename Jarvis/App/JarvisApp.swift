@@ -1,19 +1,35 @@
 import SwiftData
 import SwiftUI
+import UIKit
+
+final class JarvisAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        NotificationService.shared.installDelegate()
+        ScheduleManager.shared.registerBackgroundTasks()
+        return true
+    }
+}
 
 @main
 struct JarvisApp: App {
-    @State private var app = AppModel()
+    @UIApplicationDelegateAdaptor(JarvisAppDelegate.self) private var appDelegate
+    @State private var app: AppModel
     @Environment(\.scenePhase) private var scenePhase
     private let container: ModelContainer
 
     init() {
+        let model = AppModel()
+        _app = State(initialValue: model)
         do {
             container = try ModelContainer(for: Assistant.self, VoiceProfile.self, Conversation.self, MemoryItem.self, Skill.self,
-                                           ChatMessage.self, MCPServer.self)
+                                           ChatMessage.self, MCPServer.self, CanvasApp.self, CanvasAppVersion.self, ScheduledTask.self)
         } catch {
             fatalError("Couldn't open the Jarvis database: \(error)")
         }
+        model.schedules.bind(app: model, container: container)
     }
 
     var body: some Scene {
@@ -24,18 +40,46 @@ struct JarvisApp: App {
                 #endif
                 .environment(app)
                 .trackingHinge()
+                .onOpenURL { url in
+                    if let route = NotificationRoute(url: url) {
+                        app.schedules.handleNotificationRoute(route, app: app, context: container.mainContext)
+                    } else if url.scheme == ShareInbox.urlScheme {
+                        app.checkShareInbox()
+                    }
+                }
                 .task {
                     await app.bootstrap(context: container.mainContext)
+                    app.checkShareInbox()
                     DemoContent.seedIfRequested(context: container.mainContext)
+                    if let name = DemoContent.argument("-JarvisOpenApp"),
+                       let target = try? container.mainContext.fetch(FetchDescriptor<CanvasApp>()).first(where: { $0.name == name }) {
+                        try? await Task.sleep(for: .seconds(1))
+                        app.openAppRequest = target.shortID
+                    }
                     #if DEBUG
-                    if SelfTest.isRequested { await SelfTest.run(app: app, context: container.mainContext) }
+                    if SelfTest.isRequested {
+                        await SelfTest.run(app: app, context: container.mainContext)
+                        return
+                    }
                     #endif
+                    await app.schedules.runDueTasks(app: app, context: container.mainContext)
                 }
         }
         .modelContainer(container)
         .onChange(of: scenePhase) { _, phase in
             // Keep the Pi harness' hidden web view in a live window (new scenes, iPad windows).
-            if phase == .active { app.pi.reattachIfNeeded() }
+            if phase == .active {
+                app.pi.reattachIfNeeded()
+                if app.didBootstrap {
+                    app.checkShareInbox()
+                    Task {
+                        await NotificationService.shared.refreshAuthorizationStatus()
+                        await app.schedules.runDueTasks(app: app, context: container.mainContext)
+                    }
+                }
+            } else if phase == .background {
+                Task { await app.schedules.rescheduleAll(context: container.mainContext) }
+            }
         }
     }
 }
@@ -44,8 +88,13 @@ struct JarvisApp: App {
 @MainActor
 enum DemoContent {
     static func seedIfRequested(context: ModelContext) {
+        if ProcessInfo.processInfo.arguments.contains("-JarvisRichDemo") { seedRichReply(context: context) }
         guard ProcessInfo.processInfo.arguments.contains("-JarvisDemo") else { return }
         guard let jarvis = try? context.fetch(FetchDescriptor<Assistant>(sortBy: [SortDescriptor(\.sortOrder)])).first else { return }
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-JarvisTint"), i + 1 < args.count, let tint = AssistantTint(rawValue: args[i + 1]) {
+            jarvis.tint = tint
+        }
         if jarvis.memories.isEmpty {
             for fact in ["Lives in Austin, Texas", "Prefers window seats and nonstop flights",
                          "Vegetarian; loves Portuguese food", "Sister Ana lives in Lisbon", "Usually wakes up at 6:30"] {
@@ -76,6 +125,63 @@ enum DemoContent {
             message.conversation = conversation
             context.insert(message)
             date.addTimeInterval(40)
+        }
+        try? context.save()
+    }
+}
+
+extension DemoContent {
+    static func argument(_ name: String) -> String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+
+    /// `-JarvisRichDemo`: a conversation showing a shared article, markdown, an image and an HTML file.
+    static func seedRichReply(context: ModelContext) {
+        guard let jarvis = try? context.fetch(FetchDescriptor<Assistant>(sortBy: [SortDescriptor(\.sortOrder)])).first,
+              !jarvis.conversations.contains(where: { $0.title == "Red pandas" }) else { return }
+        let conversation = Conversation(assistant: jarvis)
+        if conversation.modelContext == nil { context.insert(conversation) }
+        conversation.title = "Red pandas"
+        conversation.updatedAt = Date().addingTimeInterval(120)
+        let question = ChatMessage(role: "user", text: "Summarize this for me.")
+        question.attachmentTitle = "Red pandas are thriving in a Nepal forest corridor"
+        question.attachmentURL = "https://example.com/red-pandas"
+        question.attachmentText = "Article text"
+        let answer = ChatMessage(role: "assistant", text: """
+        The article says red panda sightings in eastern Nepal **doubled** since community forest patrols began.
+
+        ![Red panda on a branch](https://upload.wikimedia.org/wikipedia/commons/thumb/e/e6/Red_Panda_%2824986761703%29.jpg/1280px-Red_Panda_%2824986761703%29.jpg)
+
+        | Year | Sightings |
+        |---|---|
+        | 2019 | 41 |
+        | 2025 | 87 |
+
+        - Patrols cut illegal logging by a third
+        - Bamboo cover is recovering
+        """, toolCalls: ["image_search", "create_html_file"])
+        if let file = try? GeneratedFiles.saveHTML(title: "Red panda fact sheet", html: "<h1>Red pandas</h1><p>Facts.</p>") {
+            answer.fileIDs = [file.id]
+        }
+        let habits = CanvasApp(name: "Habits", summary: "Daily habit streaks", symbol: "checklist", tint: .green,
+                               html: DemoApps.habitTracker, creatorAssistantID: jarvis.id)
+        habits.pinned = true
+        context.insert(habits)
+        habits.pinOrder = 1
+        let budget = CanvasApp(name: "Trip Budget", summary: "Split costs for Lisbon", symbol: "dollarsign.circle.fill", tint: .orange,
+                               html: CanvasTemplates.blank, creatorAssistantID: jarvis.id)
+        budget.pinned = true
+        budget.pinOrder = 2
+        context.insert(budget)
+        answer.appIDs = [habits.shortID]
+        var date = Date().addingTimeInterval(-60)
+        for message in [question, answer] {
+            message.createdAt = date
+            message.conversation = conversation
+            context.insert(message)
+            date.addTimeInterval(20)
         }
         try? context.save()
     }
@@ -126,6 +232,7 @@ struct DebugScreen: View {
             case "skills": SkillsLibraryView()
             case "skillsdir": SkillsDirectoryView()
             case "memory", "assistant": FirstAssistantScreen(kind: Self.requested ?? "")
+            case "share": ShareView(model: .sample, onCancel: {}, onSend: {})
             default: EmptyView()
             }
         }

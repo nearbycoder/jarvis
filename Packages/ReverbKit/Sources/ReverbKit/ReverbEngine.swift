@@ -136,7 +136,9 @@ public actor ReverbEngine {
 
     private func synthesizeAll(_ text: String, voice: ReverbVoice, language: String, options: ReverbOptions) throws -> [Float] {
         var audio: [Float] = []
-        try run(text, voice: voice, language: language, options: options) { chunk, _, _ in audio += chunk }
+        try run(text, voice: voice, language: language, options: options) { chunk, _, _ in
+            if audio.isEmpty { audio = chunk } else { audio.append(contentsOf: chunk) }
+        }
         return audio
     }
 
@@ -164,13 +166,21 @@ public actor ReverbEngine {
         let references = voice.referenceFrames
         let paceFrames = options.pace == .speech ? min(voice.speechFrames ?? references, references) : references
         let transcript = voice.transcript
+        let refWeight = ReverbText.spokenWeight(transcript)
         let promptLimit = backbone.promptTokens.upperBound
-        let encode: (String) -> [Int32] = { tokenizer.encode(ReverbText.prompt(language: language, transcript: transcript, text: $0)) }
+        // Cache chunk encodings within this plan so `partition` and `run` don't tokenize the same chunk twice.
+        var encodedCache: [String: [Int32]] = [:]
+        let encode: (String) -> [Int32] = { piece in
+            if let hit = encodedCache[piece] { return hit }
+            let ids = tokenizer.encode(ReverbText.prompt(language: language, transcript: transcript, text: piece))
+            encodedCache[piece] = ids
+            return ids
+        }
         guard encode("").count < promptLimit else {
             throw ReverbError.invalidVoice("The voice's transcript leaves no room for text in the \(promptLimit)-token prompt.")
         }
         let estimate: (String) -> Double = {
-            Double(ReverbText.estimateTargetFrames(text: $0, referenceText: transcript, referenceFrames: paceFrames)) / options.speed
+            Double(ReverbText.estimateTargetFrames(text: $0, referenceWeight: refWeight, referenceFrames: paceFrames)) / options.speed
         }
         let prepared = ReverbText.prepare(text, language: language, normalizer: normalizer)
         guard !prepared.isEmpty else { return Plan(chunks: [], encode: encode, targetFrames: { _ in minFrames }) }
@@ -233,12 +243,13 @@ public actor ReverbEngine {
         // 5. Cut the end, trim silent edges.
         if options.postprocess {
             let end = max(0, audio.count - Int(options.endCut * Reverb.sampleRate))
-            audio = ReverbAudio.trimSilence(Array(audio[..<end]), threshold: options.silenceThreshold, keep: options.keepSilence)
+            audio = ReverbAudio.trimSilence(audio[..<end], threshold: options.silenceThreshold, keep: options.keepSilence)
         }
-        for i in audio.indices { audio[i] = max(-1, min(1, audio[i])) }
+        ReverbAudio.clampInPlace(&audio)
 
         // 6. The pause the final punctuation calls for.
-        audio += [Float](repeating: 0, count: Int((pause * Reverb.sampleRate).rounded()))
+        let pauseSamples = Int((pause * Reverb.sampleRate).rounded())
+        if pauseSamples > 0 { audio.append(contentsOf: repeatElement(Float(0), count: pauseSamples)) }
         return audio
     }
 

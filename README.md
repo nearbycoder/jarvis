@@ -61,7 +61,7 @@ First run: sign in with ChatGPT, then download the on-device models from the set
 ## Make it yours
 
 - **Name, icon, colors** — `project.yml` (`PRODUCT_NAME`, `CFBundleDisplayName`), `Jarvis/AppIcon.icon`
-  (an Icon Composer document: edit `icon.json` and the SVG layers), `AssistantTint` in `Jarvis/Data/Models.swift`.
+  (an Icon Composer document: edit `icon.json` and the SVG layers), `AssistantTint` in `Jarvis/Shared/AssistantTint.swift`.
 - **Default assistants & voices** — `Jarvis/Data/DataSeeder.swift`.
 - **Native tools** — add a `PiNativeTool` in `Jarvis/Services/Pi/NativeTools.swift` (JSON-schema params + async Swift handler).
 - **MCP catalog** — add entries and collections in `Jarvis/Services/MCP/MCPCatalog.swift`.
@@ -94,6 +94,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together
 
 ```sh
 make test-reverb          # ReverbKit unit tests (macOS)
+make bench                # Native processing benchmarks (macOS)
+(cd PiRuntime && npm test) # Streaming bridge integration tests (Node 25+)
 make selftest SIM="iPhone 17"
 ```
 
@@ -101,6 +103,8 @@ make selftest SIM="iPhone 17"
 `Tools/mock-server`: Pi agent turns with native and MCP tool calls, MCP OAuth discovery, registration and
 token refresh, header auth, memory and skills through a real agent loop, a skills.sh install, Reverb
 synthesis, Whisper transcribing that speech back, and voice cloning.
+
+The [performance report](docs/PERFORMANCE.md) includes the measured workloads, comparison baseline, and commands to reproduce the results.
 
 ## Notes & licenses
 

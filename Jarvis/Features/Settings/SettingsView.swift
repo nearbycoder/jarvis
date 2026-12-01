@@ -52,10 +52,18 @@ struct SettingsView: View {
             }
 
             Section {
-                Toggle("Hands-free conversation", isOn: $app.handsFree)
+                Picker("Talk mode", selection: $app.talkMode) {
+                    ForEach(TalkMode.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                }
+                Toggle("Listen for follow-ups", isOn: $app.followUpWindow)
+                    .disabled(app.talkMode != .tap)
                 Toggle("Speak replies", isOn: $app.speakResponses)
-                Toggle("Interrupt by talking", isOn: $app.bargeIn)
+                Toggle("Listen while replying", isOn: $app.bargeIn)
+                    .disabled(!app.speakResponses || app.talkMode == .pushToTalk)
+                Toggle("Queue requests instead of interrupting", isOn: $app.queueTalkOver)
                     .disabled(!app.speakResponses)
+                Toggle("Run heavy tasks in background", isOn: $app.backgroundProcessing)
+                Toggle("Show response timing", isOn: $app.showTiming)
                 VStack(alignment: .leading) {
                     LabeledContent("End of speech after", value: "\(app.silenceTimeout.formatted(.number.precision(.fractionLength(1)))) s")
                     Slider(value: $app.silenceTimeout, in: 0.6...3, step: 0.1)
@@ -68,7 +76,7 @@ struct SettingsView: View {
             } header: {
                 Text("Conversation")
             } footer: {
-                Text("Hands-free keeps listening after each reply. Interrupting uses the iPhone's echo cancellation so the assistant doesn't hear itself.")
+                Text("Tap to talk listens until you stop speaking. Hands-free keeps the conversation going until you stop it. Push to talk listens only while you hold the orb (or the space bar) and sends when you let go; holding it over a reply pauses the reply while you talk. The mic button next to the message field mutes the microphone: replies keep playing and nothing it hears can interrupt them. “Listen for follow-ups” leaves the mic open for a few seconds after each spoken reply. Talking over a reply pauses it; if Jarvis decides it was background noise or its own voice, the reply continues. With queueing on, a new request waits until the current reply finishes — say “stop” or tap the orb to cut it off. With background tasks on, building apps, writing documents and deep research run in parallel workers so you can keep talking and Jarvis reports back when they're ready. Response timing shows how long transcription, the model and the voice took.")
             }
 
             Section {
@@ -94,10 +102,18 @@ struct SettingsView: View {
                 Text("Speech recognition (Whisper) and speech generation (Reverb) run entirely on this device. Models download from Hugging Face once.")
             }
             .confirmationDialog("Delete Reverb models?", isPresented: $confirmDeleteReverb) {
-                Button("Delete", role: .destructive) { Task { await app.voices.deleteModels() } }
+                Button("Delete", role: .destructive) {
+                    app.activeConversation?.stopEverything()
+                    Task { await app.voices.deleteModels() }
+                }
             }
 
             Section("Extensions") {
+                NavigationLink {
+                    SchedulesView()
+                } label: {
+                    Label("Scheduled Tasks", systemImage: "calendar.badge.clock")
+                }
                 NavigationLink {
                     MCPServersView()
                 } label: {
