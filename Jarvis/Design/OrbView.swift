@@ -11,6 +11,12 @@ struct OrbView: View {
     /// Hold-to-talk callbacks (optional).
     var onHoldStart: (() -> Void)? = nil
     var onHoldEnd: (() -> Void)? = nil
+    /// How long a press must last to count as a hold (shorter in push-to-talk mode).
+    var holdDelay: Double = 0.45
+    /// Push to talk: the hint tells VoiceOver users how talking works.
+    var pushToTalk = false
+    /// Mic muted: the idle glyph shows a crossed-out mic.
+    var muted = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var holding = false
@@ -32,7 +38,7 @@ struct OrbView: View {
                 action()
             }
             .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.45)
+                LongPressGesture(minimumDuration: holdDelay)
                     .sequenced(before: DragGesture(minimumDistance: 0))
                     .onChanged { value in
                         if case .second(true, _) = value, !holding, let onHoldStart {
@@ -54,12 +60,12 @@ struct OrbView: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { action() }
             .accessibilityLabel(Text(phase.label))
-            .accessibilityHint(Text(phase == .idle ? "Starts listening. Touch and hold to talk while holding." : "Stops or interrupts"))
+            .accessibilityHint(Text(accessibilityHint))
             .sensoryFeedback(.impact(weight: .medium), trigger: phase)
     }
 
     private var orb: some View {
-            TimelineView(.animation(paused: reduceMotion)) { timeline in
+            TimelineView(.animation(minimumInterval: phase == .idle ? 1.0 / 20.0 : nil, paused: reduceMotion)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 ZStack {
                     // Interior energy
@@ -80,10 +86,13 @@ struct OrbView: View {
                             .frame(width: size * 0.82, height: size * 0.82)
                             .rotationEffect(.radians(t * 3.2))
                     }
+                    // Deep accent glyph with a soft light halo: readable on the bright core and the
+                    // darker rim alike (a white glyph vanished into the glow).
                     Image(systemName: symbol)
-                        .font(.system(size: size * 0.2, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                        .font(.system(size: max(16, size * 0.2), weight: .bold))
+                        .foregroundStyle(tint.mix(with: .black, by: 0.55))
+                        .shadow(color: .white.opacity(0.9), radius: size * 0.05)
+                        .shadow(color: .white.opacity(0.5), radius: size * 0.1)
                         .contentTransition(.symbolEffect(.replace))
                         .symbolEffect(.variableColor.iterative, isActive: phase == .speaking || phase == .responding)
                 }
@@ -93,18 +102,25 @@ struct OrbView: View {
             .clipShape(Circle())
             .glassEffect(.regular.tint(tint.opacity(0.6)).interactive(), in: .circle)
             .background {
+                // Constant blur radius lets the GPU reuse the blur kernel while scaling/fading with audio level.
                 Circle()
-                    .fill(tint.opacity(0.28 + level * 0.2))
-                    .blur(radius: 44 + level * 30)
-                    .scaleEffect(1.05 + level * 0.25)
+                    .fill(tint.opacity(0.28 + level * 0.22))
+                    .blur(radius: min(44, size * 0.2))
+                    .scaleEffect(1.05 + level * 0.35)
             }
             .scaleEffect(holding ? 1.06 : 1)
             .animation(.spring(duration: 0.3), value: holding)
     }
 
+    private var accessibilityHint: String {
+        if phase != .idle { return pushToTalk ? "Stops the reply. Touch and hold to talk over it." : "Stops or interrupts" }
+        if pushToTalk { return "Push to talk: activate to start listening, activate again to send." }
+        return muted ? "Unmutes and starts listening." : "Starts listening. Touch and hold to talk while holding."
+    }
+
     private var symbol: String {
         switch phase {
-        case .idle: "mic.fill"
+        case .idle: muted ? "mic.slash.fill" : "mic.fill"
         case .listening: "waveform"
         case .transcribing: "text.bubble.fill"
         case .thinking: "sparkles"
@@ -117,7 +133,7 @@ struct OrbView: View {
         switch i {
         case 0: tint
         case 1: tint.mix(with: .white, by: 0.18)
-        default: tint.mix(with: .white, by: phase == .idle ? 0.3 : 0.45)
+        default: tint.mix(with: .white, by: phase == .idle ? 0.22 : 0.38)
         }
     }
 

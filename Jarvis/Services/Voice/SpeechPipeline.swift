@@ -14,6 +14,8 @@ final class SpeechPipeline {
     private var worker: Task<Void, Never>?
     private(set) var isCancelled = false
     private(set) var spokeAnything = false
+    /// Called once, when the first synthesized audio is handed to the player.
+    var onFirstAudio: (() -> Void)?
 
     init(voiceService: VoiceService, voice: ReverbVoice?, language: String) {
         self.voiceService = voiceService
@@ -27,7 +29,11 @@ final class SpeechPipeline {
                 let samples = await self.voiceService.synthesize(chunk, voice: self.voice, language: self.language)
                 guard !self.isCancelled else { break }
                 self.hub.enqueue(samples)
-                self.spokeAnything = true
+                if !self.spokeAnything, !samples.isEmpty {
+                    self.spokeAnything = true
+                    self.onFirstAudio?()
+                    self.onFirstAudio = nil
+                }
             }
         }
     }

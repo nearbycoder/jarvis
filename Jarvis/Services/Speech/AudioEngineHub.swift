@@ -1,3 +1,4 @@
+import Accelerate
 @preconcurrency import AVFoundation
 import Foundation
 import Observation
@@ -20,10 +21,11 @@ final class AudioEngineHub {
     @ObservationIgnored private let engine = AVAudioEngine()
     @ObservationIgnored private let player = AVAudioPlayerNode()
     @ObservationIgnored let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    @ObservationIgnored private var ownsAudioSession = false
     @ObservationIgnored private var graphReady = false
     @ObservationIgnored private var tapInstalled = false
     @ObservationIgnored private var pendingBuffers = 0
-    @ObservationIgnored private var playbackGeneration = 0
+    @ObservationIgnored private(set) var playbackGeneration = 0
     @ObservationIgnored private var drainWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private let outputMeter = LevelMeter()
 
@@ -31,13 +33,16 @@ final class AudioEngineHub {
     @ObservationIgnored var onCaptureEvent: ((CaptureProcessor.Event) -> Void)?
 
     private init() {
-        capture.onEvent = { [weak self] event in
-            Task { @MainActor in self?.handle(event) }
+        capture.onEvent = { [weak self] event, generation in
+            Task { @MainActor in
+                guard let self, self.capture.isCurrent(generation: generation) else { return }
+                self.onCaptureEvent?(event)
+            }
         }
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let typeValue = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             MainActor.assumeIsolated {
-                if typeValue == AVAudioSession.InterruptionType.ended.rawValue {
+                if self?.ownsAudioSession == true, typeValue == AVAudioSession.InterruptionType.ended.rawValue {
                     try? self?.ensureRunning()
                 }
             }
@@ -47,7 +52,7 @@ final class AudioEngineHub {
                 guard let self else { return }
                 self.graphReady = false
                 self.tapInstalled = false
-                try? self.ensureRunning()
+                if self.ownsAudioSession { try? self.ensureRunning() }
             }
         }
     }
@@ -63,9 +68,20 @@ final class AudioEngineHub {
         try session.setActive(true, options: [])
     }
 
+    /// Return the microphone and output route when the user stops or switches assistants.
+    func releaseSession() {
+        guard ownsAudioSession else { return }
+        ownsAudioSession = false
+        engine.stop()
+        graphReady = false
+        tapInstalled = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
     func ensureRunning() throws {
         if !graphReady {
             try configureSession()
+            ownsAudioSession = true
             #if !targetEnvironment(simulator)
             // Echo cancellation + noise suppression for full-duplex conversation.
             try? engine.inputNode.setVoiceProcessingEnabled(true)
@@ -76,6 +92,7 @@ final class AudioEngineHub {
             player.installTap(onBus: 0, bufferSize: 1024, format: playbackFormat,
                               block: Self.makeMeterTap(outputMeter))
             graphReady = true
+            applyInputMute()
         }
         if !tapInstalled {
             let input = engine.inputNode
@@ -91,7 +108,7 @@ final class AudioEngineHub {
             engine.prepare()
             try engine.start()
         }
-        startMeterLoopIfNeeded()
+        if isCapturing || isPlaying { startMeterLoopIfNeeded() }
     }
 
     /// Built outside the main actor so the realtime audio thread never asserts main-actor isolation.
@@ -105,11 +122,20 @@ final class AudioEngineHub {
 
     // MARK: Capture
 
-    func beginCapture(silenceTimeout: TimeInterval?) throws {
+    func beginCapture(silenceTimeout: TimeInterval?, noSpeechTimeout: TimeInterval? = nil) throws {
         try ensureRunning()
-        capture.begin(silenceTimeout: silenceTimeout)
+        // Capturing always means the user asked to talk; never record a muted (silent) input.
+        if inputMuted { setInputMuted(false) }
+        capture.begin(silenceTimeout: silenceTimeout, noSpeechTimeout: noSpeechTimeout)
         isCapturing = true
+        startMeterLoopIfNeeded()
     }
+
+    /// Voiced seconds detected in the current/last capture.
+    var capturedVoicedSeconds: TimeInterval { capture.voicedSeconds }
+
+    /// Whether the user has started speaking in the current capture window.
+    var hasDetectedSpeech: Bool { capture.hasDetectedSpeech }
 
     /// Stops recording and returns 16 kHz mono samples.
     func endCapture() -> [Float] {
@@ -122,13 +148,26 @@ final class AudioEngineHub {
         _ = capture.end()
     }
 
+    @ObservationIgnored private var inputMuted = false
+
+    /// Hard-mutes the microphone (voice-processing input) so nothing is picked up while muted.
+    /// Playback is unaffected.
+    func setInputMuted(_ muted: Bool) {
+        inputMuted = muted
+        if muted { capture.bargeInEnabled = false }
+        applyInputMute()
+    }
+
+    private func applyInputMute() {
+        #if !targetEnvironment(simulator)
+        let input = engine.inputNode
+        if input.isVoiceProcessingEnabled { input.isVoiceProcessingInputMuted = inputMuted }
+        #endif
+    }
+
     /// Listen for the user starting to talk over the assistant (barge-in).
     func setBargeInMonitoring(_ enabled: Bool) {
         capture.bargeInEnabled = enabled
-    }
-
-    private func handle(_ event: CaptureProcessor.Event) {
-        onCaptureEvent?(event)
     }
 
     // MARK: Playback
@@ -143,11 +182,12 @@ final class AudioEngineHub {
         do { try ensureRunning() } catch { return }
         pendingBuffers += 1
         isPlaying = true
+        startMeterLoopIfNeeded()
         let generation = playbackGeneration
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in self?.bufferFinished(generation: generation) }
         }
-        if !player.isPlaying { player.play() }
+        if !player.isPlaying && !isPlaybackPaused { player.play() }
     }
 
     private func bufferFinished(generation: Int) {
@@ -167,7 +207,24 @@ final class AudioEngineHub {
         await withCheckedContinuation { drainWaiters.append($0) }
     }
 
+    /// Holds playback (scheduled audio is kept) — used while checking whether a barge-in is real.
+    private(set) var isPlaybackPaused = false
+
+    /// Also holds audio scheduled while paused, so a reply that starts mid-check stays quiet.
+    func pausePlayback() {
+        guard !isPlaybackPaused else { return }
+        if pendingBuffers > 0 { player.pause() }
+        isPlaybackPaused = true
+    }
+
+    func resumePlayback() {
+        guard isPlaybackPaused else { return }
+        isPlaybackPaused = false
+        if pendingBuffers > 0 { player.play() }
+    }
+
     func stopPlayback() {
+        isPlaybackPaused = false
         playbackGeneration += 1
         player.stop()
         pendingBuffers = 0
@@ -187,10 +244,22 @@ final class AudioEngineHub {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(33))
                 guard let self else { return }
-                let input = self.capture.currentLevel
-                let output = self.isPlaying ? self.outputMeter.level : 0
-                self.inputLevel = self.inputLevel * 0.6 + input * 0.4
-                self.outputLevel = self.outputLevel * 0.6 + output * 0.4
+                let activeInput = self.isCapturing ? self.capture.currentLevel : 0
+                let activeOutput = (self.isPlaying && !self.isPlaybackPaused) ? self.outputMeter.level : 0
+                var nextInput = self.inputLevel * 0.6 + activeInput * 0.4
+                var nextOutput = self.outputLevel * 0.6 + activeOutput * 0.4
+                if nextInput < 0.005, activeInput == 0 { nextInput = 0 }
+                if nextOutput < 0.005, activeOutput == 0 { nextOutput = 0 }
+                if abs(nextInput - self.inputLevel) > 0.002 || (nextInput == 0 && self.inputLevel != 0) {
+                    self.inputLevel = nextInput
+                }
+                if abs(nextOutput - self.outputLevel) > 0.002 || (nextOutput == 0 && self.outputLevel != 0) {
+                    self.outputLevel = nextOutput
+                }
+                if !self.isCapturing && !self.isPlaying && self.inputLevel == 0 && self.outputLevel == 0 {
+                    self.meterTask = nil
+                    return
+                }
             }
         }
     }
@@ -205,10 +274,8 @@ final class LevelMeter: @unchecked Sendable {
 
     func ingest(_ buffer: AVAudioPCMBuffer) {
         guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-        let n = Int(buffer.frameLength)
-        var sum: Float = 0
-        for i in 0..<n { sum += data[i] * data[i] }
-        let rms = sqrt(sum / Float(n))
+        var rms: Float = 0
+        vDSP_rmsqv(data, 1, &rms, vDSP_Length(buffer.frameLength))
         let db = 20 * log10(max(rms, 1e-7))
         let normalized = max(0, min(1, (db + 55) / 50))
         lock.withLock { value = normalized }

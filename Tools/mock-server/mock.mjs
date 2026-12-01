@@ -6,16 +6,20 @@ const LOG = new URL("./requests.log", import.meta.url).pathname; // gitignored
 writeFileSync(LOG, "");
 const log = (o) => appendFileSync(LOG, JSON.stringify(o) + "\n");
 
-function sse(res, events) {
+function sse(res, events, delayMs = 15, initialDelayMs = 0) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
   let i = 0;
+  let closed = false;
+  res.on("close", () => { closed = true; });
   const tick = () => {
+    if (closed) return;
     if (i >= events.length) { res.end(); return; }
     res.write(`event: ${events[i].type}\ndata: ${JSON.stringify(events[i])}\n\n`);
     i++;
-    setTimeout(tick, 15);
+    setTimeout(tick, delayMs);
   };
-  tick();
+  if (initialDelayMs > 0) setTimeout(tick, initialDelayMs);
+  else tick();
 }
 
 const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15, input_tokens_details: { cached_tokens: 0 } };
@@ -42,7 +46,62 @@ function callEvents(name, args) {
     { type: "response.completed", response: { id: "resp_2", status: "completed", usage } }];
 }
 
+function wavBuffer(samples, sampleRate = 24000) {
+  const bytes = samples.length * 2;
+  const buf = Buffer.alloc(44 + bytes);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + bytes, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(bytes, 40);
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    buf.writeInt16LE(Math.round(clamped * 32767), 44 + i * 2);
+  }
+  return buf;
+}
+
+function makeVoiceTestWav(kind) {
+  const sr = 24000;
+  const duration = 8;
+  const n = sr * duration;
+  const out = new Float32Array(n);
+  let seed = 1337;
+  const rand = () => { seed = (seed * 16807) % 2147483647; return (seed / 2147483647) * 2 - 1; };
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const cycle = t % 1.0;
+    const speaking = cycle < 0.72;
+    const env = speaking ? Math.sin(Math.PI * (cycle / 0.72)) : 0;
+    const f0 = 145 + 6 * Math.sin(2 * Math.PI * 1.2 * t);
+    const voice = env * (0.28 * Math.sin(2 * Math.PI * f0 * t)
+      + 0.14 * Math.sin(2 * Math.PI * f0 * 2 * t)
+      + 0.07 * Math.sin(2 * Math.PI * f0 * 3 * t));
+    if (kind === "noisy") {
+      out[i] = voice * 0.5 + 0.18 * rand() + 0.12 * Math.sin(2 * Math.PI * 440 * t);
+    } else {
+      out[i] = voice + 0.0004 * rand();
+    }
+  }
+  return wavBuffer(out, sr);
+}
+
 const codex = http.createServer((req, res) => {
+  if (req.url === "/voice-clean.wav" || req.url === "/voice-noisy.wav") {
+    const wav = makeVoiceTestWav(req.url.includes("noisy") ? "noisy" : "clean");
+    res.writeHead(200, { "content-type": "audio/wav", "content-length": String(wav.length), "accept-ranges": "bytes" });
+    if (req.method === "HEAD") { res.end(); return; }
+    res.end(wav);
+    return;
+  }
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
@@ -57,18 +116,108 @@ const codex = http.createServer((req, res) => {
     const lastUser = [...input].reverse().find((i) => i.role === "user");
     const userText = JSON.stringify(lastUser?.content ?? "");
     const lastItem = [...input].reverse().find((i) => i.type !== "configuration_update");
+    const allText = JSON.stringify(input);
+    const isWorker = allText.includes("Background worker role");
     if (lastItem?.type === "function_call_output") {
       const out = typeof lastItem.output === "string" ? lastItem.output : JSON.stringify(lastItem.output);
+      if (isWorker && out.includes("[app:")) {
+        return sse(res, textEvents("Your Pomodoro timer app is ready — it includes a 25 minute work timer."));
+      }
+      if (isWorker && out.includes("[voice:")) {
+        return sse(res, textEvents("All set — I cloned the clean narrator voice and switched my voice to it. How do I sound?"));
+      }
+      if (isWorker && out.includes("Rejected clip:")) {
+        return sse(res, callEvents("clone_voice_from_url", {
+          url: "http://127.0.0.1:18455/voice-clean.wav",
+          name: "Clean Narrator",
+          language: "en",
+          apply_to_assistant: true,
+        }));
+      }
+      if (!isWorker && out.includes("[task:")) {
+        if (out.toLowerCase().includes("voice")) {
+          return sse(res, textEvents("On it — I'm finding a clean solo voice clip and cloning it in the background while we keep talking."));
+        }
+        return sse(res, textEvents("I've started building your Pomodoro timer app in the background — ask me anything else while it works."));
+      }
+      if (!isWorker && out.includes("[schedule:")) {
+        return sse(res, textEvents("All set — I'll check AI tech news every day at 8:00 AM and send you a notification when it's ready."));
+      }
       return sse(res, textEvents(`Tool said: ${out.replace(/\s+/g, " ").slice(0, 160)}`));
+    }
+    // Voice cloning worker scenario (tries noisy clip first -> rejected -> retries clean solo clip).
+    if (isWorker && /WORKER_CLONE_NARRATOR/i.test(userText)) {
+      return sse(res, callEvents("clone_voice_from_url", {
+        url: "http://127.0.0.1:18455/voice-noisy.wav",
+        name: "Clean Narrator",
+        language: "en",
+        apply_to_assistant: true,
+      }), 15, 250);
+    }
+    if (!isWorker && /grab a clean narrator voice/i.test(userText)) {
+      return sse(res, callEvents("start_background_task", {
+        title: "Clone narrator voice",
+        kind: "voice",
+        prompt: "WORKER_CLONE_NARRATOR: Find a clean solo voice clip with no background noise or other speakers, clone it, and set it as my main voice.",
+      }));
+    }
+    // Scheduled task scenarios.
+    if (isWorker && /SCHEDULE_TECH_NEWS/i.test(userText)) {
+      return sse(res, textEvents("Daily AI tech news: Open-weights reasoning models hit a new mobile benchmark and Apple expanded on-device Core ML support."), 15, 250);
+    }
+    if (isWorker && /SCHEDULE_ONESHOT_CHECK/i.test(userText)) {
+      return sse(res, textEvents("One-shot check complete: Flights to Tokyo dropped by 12 percent today."), 15, 150);
+    }
+    if (!isWorker && /every day at 8am give me tech news/i.test(userText)) {
+      return sse(res, callEvents("create_scheduled_task", {
+        title: "Daily AI tech news",
+        prompt: "SCHEDULE_TECH_NEWS: Fetch today's top AI tech news headlines and summarize them concisely.",
+        schedule_type: "daily",
+        time: "08:00",
+        notify: true,
+      }));
+    }
+    // Multi-processor background worker scenarios.
+    if (isWorker && /WORKER_BUILD_POMODORO/i.test(userText)) {
+      return sse(res, callEvents("create_app", {
+        name: "Pomodoro Timer",
+        html: "<!doctype html><meta charset=utf-8><h1>Pomodoro 25:00</h1>",
+        description: "25/5 Pomodoro timer",
+        symbol: "timer",
+        color: "orange",
+      }), 15, 1400);
+    }
+    if (isWorker && /WORKER_SLOW_JOB/i.test(userText)) {
+      return sse(res, textEvents("Finished slow background worker job."), 20, 1200);
+    }
+    if (!isWorker && /build me a pomodoro app/i.test(userText)) {
+      return sse(res, callEvents("start_background_task", {
+        title: "Pomodoro timer app",
+        kind: "app",
+        prompt: "WORKER_BUILD_POMODORO: Create a self-contained Pomodoro timer app.",
+      }));
+    }
+    if (!isWorker && /what is the news/i.test(userText)) {
+      return sse(res, textEvents("Today's top news: Space telescope spots a new exoplanet and clean energy hits a record high."));
+    }
+    if (!isWorker && /status of background/i.test(userText)) {
+      const hasPomodoroTask = allText.includes("Pomodoro timer app");
+      const hasPomodoroApp = allText.includes("Pomodoro Timer");
+      return sse(res, textEvents(`BG_SYNC task=${hasPomodoroTask} app=${hasPomodoroApp}`));
+    }
+    if (!isWorker && /detach slow task/i.test(userText)) {
+      const words = Array.from({ length: 24 }, (_, i) => `chunk${i}`).join(" ") + " Detached task completed cleanly.";
+      return sse(res, textEvents(words), 65, 50);
     }
     // Memory + skills scenarios (checked before the generic ones).
     if (/please remember/i.test(userText)) return sse(res, callEvents("remember", { fact: "Favorite airline is TAP Air Portugal" }));
     if (/what do you know/i.test(userText)) {
-      const dev = input.find((i) => (i.role === "developer" || i.role === "system") && typeof i.content === "string");
-      const text = typeof dev?.content === "string" ? dev.content : JSON.stringify(dev?.content ?? "");
-      const mem = (text.match(/What you remember[^\n]*\n((?:- \[[a-z0-9]+\][^\n]*\n?)+)/) || [])[1] || "NONE";
-      const skills = (text.match(/<available_skills>\n([\s\S]*?)<\/available_skills>/) || [])[1] || "NONE";
-      return sse(res, textEvents(`MEMORY: ${mem.trim()} SKILLS: ${skills.trim()}`));
+      // Scan the whole request (prompt sections may arrive as later system/config items).
+      const all = JSON.stringify(input);
+      const facts = [...all.matchAll(/\[([a-z0-9]{6})\] ([^\\"]+?)(?=\\n|")/g)].map((m) => m[2]);
+      const skills = [...all.matchAll(/- ([a-z0-9-]+): Use when/g)].map((m) => m[1]);
+      const memoryBlocks = (all.match(/<memory>/g) || []).length;
+      return sse(res, textEvents(`MEMORY: ${facts.join(" | ") || "NONE"} SKILLS: ${skills.join(",") || "NONE"} BLOCKS: ${memoryBlocks} ITEMS: ${input.length}`));
     }
     if (/make a skill/i.test(userText)) return sse(res, callEvents("create_skill", { name: "Trip Prep", description: "Use when the user is preparing for a trip.", instructions: "1. Call current_datetime.\n2. Call web_search for the destination weather.\n3. Summarize in two sentences." }));
     if (/use trip prep/i.test(userText)) return sse(res, callEvents("load_skill", { name: "trip-prep" }));

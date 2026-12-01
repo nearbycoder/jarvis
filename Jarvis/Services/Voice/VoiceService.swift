@@ -57,6 +57,14 @@ final class VoiceService {
         (try? store.presetVoices()) ?? []
     }
 
+    func presetVoiceNames() -> [String] {
+        (try? store.presetVoiceNames()) ?? []
+    }
+
+    func presetVoice(named name: String) -> ReverbVoice? {
+        try? store.presetVoice(named: name)
+    }
+
     // MARK: Download / load
 
     func download() {
@@ -110,6 +118,14 @@ final class VoiceService {
         }
     }
 
+    /// Waits for an in-flight load (or loads installed Reverb models) so cold-launch playback
+    /// speaks in the assistant's configured Reverb voice instead of falling back early.
+    func ensureReadyIfInstalled() async {
+        if modelState == .ready { return }
+        if let loadTask { await loadTask.value; return }
+        if await store.isInstalled(speechSet) { await load() }
+    }
+
     func load() async {
         if let loadTask { return await loadTask.value }
         let task = Task {
@@ -154,24 +170,22 @@ final class VoiceService {
         return await SystemSpeech.synthesize(SpeechText.speakable(text), language: language)
     }
 
-    /// Speaks a short sample (voice previews).
-    func preview(_ text: String, voice: ReverbVoice?, language: String) async {
+    /// Play a voice sample unless another recording or playback started while it was being prepared.
+    func preview(_ text: String, voice: ReverbVoice?, language: String, preferReference: Bool) async {
         let hub = AudioEngineHub.shared
         hub.stopPlayback()
-        let samples = await synthesize(text, voice: voice, language: language)
+        let generation = hub.playbackGeneration
+        let samples: [Float]
+        if preferReference, let engine, let voice, modelState == .ready,
+           let reference = try? await engine.referenceAudio(for: voice) {
+            samples = reference
+        } else {
+            guard generation == hub.playbackGeneration, !Task.isCancelled else { return }
+            samples = await synthesize(text, voice: voice, language: language)
+        }
+        guard generation == hub.playbackGeneration, !Task.isCancelled else { return }
         hub.enqueue(samples)
         await hub.waitForPlaybackToDrain()
-    }
-
-    /// Plays the voice's own reference clip, decoded from its codec codes (fast, no generation).
-    func playReference(_ voice: ReverbVoice) async -> Bool {
-        guard let engine, modelState == .ready,
-              let audio = try? await engine.referenceAudio(for: voice) else { return false }
-        let hub = AudioEngineHub.shared
-        hub.stopPlayback()
-        hub.enqueue(audio)
-        await hub.waitForPlaybackToDrain()
-        return true
     }
 
     // MARK: Cloning

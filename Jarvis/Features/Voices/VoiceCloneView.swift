@@ -25,6 +25,7 @@ struct VoiceCloneView: View {
     @State private var name = ""
     @State private var isCloning = false
     @State private var error: String?
+    @State private var recordingRequest: Task<Void, Never>?
     @State private var player: AVAudioPlayer?
 
     private var duration: Double { Double(samples.count) / sampleRate }
@@ -99,7 +100,11 @@ struct VoiceCloneView: View {
         .onAppear {
             if source == .file { showImporter = true }
         }
-        .onDisappear { player?.stop(); recorder.cancel() }
+        .onDisappear {
+            recordingRequest?.cancel()
+            player?.stop()
+            recorder.cancel()
+        }
     }
 
     // MARK: Capture
@@ -123,11 +128,15 @@ struct VoiceCloneView: View {
                         if recorder.isRecording {
                             if let url = recorder.stop() { load(url: url, securityScoped: false) }
                         } else {
-                            Task {
+                            recordingRequest?.cancel()
+                            recordingRequest = Task {
                                 guard await ConversationController.requestMicrophone() else {
                                     error = SpeechError.microphoneDenied.localizedDescription
                                     return
                                 }
+                                guard !Task.isCancelled else { return }
+                                app.activeConversation?.stopEverything()
+                                app.audio.stopPlayback()
                                 do { try recorder.start() } catch { self.error = error.localizedDescription }
                             }
                         }
@@ -156,13 +165,13 @@ struct VoiceCloneView: View {
                 LabeledContent("Start", value: trimStart, format: .number.precision(.fractionLength(1)))
                 Slider(value: $trimStart, in: 0...max(0, duration - 3), step: 0.1)
                     .onChange(of: trimStart) { _, v in
-                        if trimEnd - v > 15 { trimEnd = v + 15 }
+                        if trimEnd - v > 20 { trimEnd = v + 20 }
                         if trimEnd - v < 3 { trimEnd = min(duration, v + 3) }
                     }
                 LabeledContent("End", value: trimEnd, format: .number.precision(.fractionLength(1)))
                 Slider(value: $trimEnd, in: min(3, duration)...max(min(3, duration), duration), step: 0.1)
                     .onChange(of: trimEnd) { _, v in
-                        if v - trimStart > 15 { trimStart = v - 15 }
+                        if v - trimStart > 20 { trimStart = v - 20 }
                         if v - trimStart < 3 { trimStart = max(0, v - 3) }
                     }
             }
@@ -172,7 +181,7 @@ struct VoiceCloneView: View {
                 Spacer()
                 Text("\(clipLength, format: .number.precision(.fractionLength(1))) s selected")
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(clipLength >= 3 && clipLength <= 15 ? Color.secondary : Color.orange)
+                    .foregroundStyle(clipLength >= 3 && clipLength <= 20 ? Color.secondary : Color.orange)
             }
             Button("Use Different Audio", systemImage: "arrow.uturn.backward") {
                 samples = []; transcript = ""; envelope = []
@@ -180,7 +189,7 @@ struct VoiceCloneView: View {
         } header: {
             Text("Reference clip")
         } footer: {
-            Text("Pick 3–15 seconds of one person speaking, without music or echo. Background noise is cloned too.")
+            Text("Pick 3–20 seconds of one person speaking, without music or echo. Background noise is cloned too.")
         }
     }
 
@@ -193,7 +202,7 @@ struct VoiceCloneView: View {
     }
 
     private var canClone: Bool {
-        hasAudio && clipLength >= 3 && clipLength <= 15.05 && !transcript.trimmingCharacters(in: .whitespaces).isEmpty
+        hasAudio && clipLength >= 3 && clipLength <= 20.05 && !transcript.trimmingCharacters(in: .whitespaces).isEmpty
             && !name.trimmingCharacters(in: .whitespaces).isEmpty && !isCloning && !isTranscribing
     }
 
@@ -251,6 +260,8 @@ struct VoiceCloneView: View {
         do {
             try AudioUtils.writeWAV(clip, sampleRate: sampleRate, to: url)
             player = try AVAudioPlayer(contentsOf: url)
+            app.activeConversation?.stopEverything()
+            app.audio.stopPlayback()
             player?.play()
         } catch {
             self.error = error.localizedDescription
@@ -279,7 +290,7 @@ struct VoiceCloneView: View {
                 context.insert(profile)
                 try context.save()
                 dismiss()
-                await app.voices.preview(VoiceLibraryView.sampleText(for: language, name: nil), voice: voice, language: language)
+                await app.previewVoice(VoiceLibraryView.sampleText(for: language, name: nil), voice: voice, language: language)
             } catch {
                 self.error = error.localizedDescription
             }

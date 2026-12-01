@@ -41,6 +41,9 @@ final class MCPService {
     @ObservationIgnored private let pi: PiRuntime
     @ObservationIgnored private let presentation = PresentationAnchorProvider()
     @ObservationIgnored private var refreshTasks: [UUID: Task<MCPOAuth.Tokens, Error>] = [:]
+    /// In-memory Keychain cache (avoids repeated synchronous securityd IPC on the main actor).
+    @ObservationIgnored private var headersCache: [UUID: [String: String]] = [:]
+    @ObservationIgnored private var oauthCache: [UUID: OAuthState?] = [:]
 
     private static let keychainService = "dev.jarvis.assistant.mcp"
 
@@ -53,8 +56,10 @@ final class MCPService {
     // MARK: Secrets
 
     func headers(for server: MCPServer) -> [String: String] {
+        if let cached = headersCache[server.id] { return cached }
         if let data = Keychain.load(account: "\(server.id).headers", service: Self.keychainService),
            let dict = try? JSONDecoder().decode([String: String].self, from: data) {
+            headersCache[server.id] = dict
             return dict
         }
         // Migrate headers saved by earlier builds (plain SwiftData) into the Keychain.
@@ -62,6 +67,8 @@ final class MCPService {
         if !legacy.isEmpty {
             setHeaders(legacy, for: server)
             server.headers = [:]
+        } else {
+            headersCache[server.id] = [:]
         }
         return legacy
     }
@@ -69,6 +76,7 @@ final class MCPService {
     func setHeaders(_ headers: [String: String], for server: MCPServer) {
         let clean = headers.filter { !$0.key.trimmingCharacters(in: .whitespaces).isEmpty }
         server.headerNames = clean.keys.sorted()
+        headersCache[server.id] = clean
         if clean.isEmpty {
             Keychain.delete(account: "\(server.id).headers", service: Self.keychainService)
         } else if let data = try? JSONEncoder().encode(clean) {
@@ -82,11 +90,15 @@ final class MCPService {
     }
 
     private func oauthState(_ id: UUID) -> OAuthState? {
-        guard let data = Keychain.load(account: "\(id).oauth", service: Self.keychainService) else { return nil }
-        return try? JSONDecoder().decode(OAuthState.self, from: data)
+        if let entry = oauthCache[id] { return entry }
+        let decoded = Keychain.load(account: "\(id).oauth", service: Self.keychainService)
+            .flatMap { try? JSONDecoder().decode(OAuthState.self, from: $0) }
+        oauthCache[id] = .some(decoded)
+        return decoded
     }
 
     private func saveOAuthState(_ state: OAuthState?, _ id: UUID) {
+        oauthCache[id] = .some(state)
         if let state, let data = try? JSONEncoder().encode(state) {
             try? Keychain.save(data, account: "\(id).oauth", service: Self.keychainService)
         } else {
@@ -98,8 +110,10 @@ final class MCPService {
 
     /// Removes every secret for a server (call before deleting it).
     func forget(_ server: MCPServer) {
+        headersCache[server.id] = nil
+        oauthCache[server.id] = nil
         Keychain.delete(account: "\(server.id).headers", service: Self.keychainService)
-        saveOAuthState(nil, server.id)
+        Keychain.delete(account: "\(server.id).oauth", service: Self.keychainService)
         status[server.id] = nil
         tools[server.id] = nil
     }
@@ -122,8 +136,15 @@ final class MCPService {
     }
 
     func resolvedConfigs(for servers: [MCPServer]) async -> [MCPServerConfig] {
+        guard servers.count > 1 else {
+            if let first = servers.first { return [await resolvedConfig(for: first)] }
+            return []
+        }
+        // Resolve OAuth refreshes concurrently while preserving server order.
+        let tasks = servers.map { server in Task { await self.resolvedConfig(for: server) } }
         var configs: [MCPServerConfig] = []
-        for server in servers { configs.append(await resolvedConfig(for: server)) }
+        configs.reserveCapacity(tasks.count)
+        for task in tasks { configs.append(await task.value) }
         return configs
     }
 

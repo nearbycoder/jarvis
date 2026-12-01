@@ -34,7 +34,11 @@ public enum ReverbText {
 
     /// Codec frames it takes to speak `text` at the reference's pace (Echo's `estimate_frames`).
     public static func estimateTargetFrames(text: String, referenceText: String, referenceFrames: Int) -> Int {
-        var frames = spokenWeight(text) / max(spokenWeight(referenceText), 1) * Double(referenceFrames)
+        estimateTargetFrames(text: text, referenceWeight: spokenWeight(referenceText), referenceFrames: referenceFrames)
+    }
+
+    static func estimateTargetFrames(text: String, referenceWeight: Double, referenceFrames: Int) -> Int {
+        var frames = spokenWeight(text) / max(referenceWeight, 1) * Double(referenceFrames)
         if frames < 50 { frames = 50 * pow(frames / 50, 1.0 / 3.0) }  // short texts get relatively more time
         return max(1, Int(frames.rounded(.down)))
     }

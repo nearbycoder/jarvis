@@ -61,7 +61,7 @@ First run: sign in with ChatGPT, then download the on-device models from the set
 ## Make it yours
 
 - **Name, icon, colors** — `project.yml` (`PRODUCT_NAME`, `CFBundleDisplayName`), `Jarvis/AppIcon.icon`
-  (an Icon Composer document: edit `icon.json` and the SVG layers), `AssistantTint` in `Jarvis/Data/Models.swift`.
+  (an Icon Composer document: edit `icon.json` and the SVG layers), `AssistantTint` in `Jarvis/Shared/AssistantTint.swift`.
 - **Default assistants & voices** — `Jarvis/Data/DataSeeder.swift`.
 - **Native tools** — add a `PiNativeTool` in `Jarvis/Services/Pi/NativeTools.swift` (JSON-schema params + async Swift handler).
 - **MCP catalog** — add entries and collections in `Jarvis/Services/MCP/MCPCatalog.swift`.

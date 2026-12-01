@@ -2,6 +2,7 @@ import SwiftData
 import SwiftUI
 
 struct ConversationHistoryView: View {
+    @Environment(AppModel.self) private var app
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     let assistant: Assistant
@@ -23,7 +24,7 @@ struct ConversationHistoryView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(conversation.title).font(.headline).lineLimit(1)
-                        Text(conversation.orderedMessages.last?.text ?? "")
+                        Text(conversation.latestMessage?.text ?? "")
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         Text(conversation.updatedAt, format: .relative(presentation: .named))
                             .font(.caption).foregroundStyle(.tertiary)
@@ -33,7 +34,15 @@ struct ConversationHistoryView: View {
                 .buttonStyle(.plain)
             }
             .onDelete { offsets in
-                for index in offsets { context.delete(conversations[index]) }
+                let removed = offsets.map { conversations[$0] }
+                if let active = app.activeConversation, removed.contains(where: { $0.id == active.conversation.id }) {
+                    if let next = conversations.first(where: { candidate in !removed.contains { $0.id == candidate.id } }) {
+                        active.open(next)
+                    } else {
+                        active.newConversation()
+                    }
+                }
+                for conversation in removed { context.delete(conversation) }
                 try? context.save()
             }
         }

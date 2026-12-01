@@ -49,7 +49,8 @@ final class PiRuntime: NSObject {
         self.options = options
         super.init()
         fetchProxy.onChunk = { [weak self] id, data in
-            self?.evaluate("jarvis.__fetchChunk(\(Self.jsString(id)), \(Self.jsString(data.base64EncodedString())))")
+            // Base64 uses only [A-Za-z0-9+/=], so it needs no JSON escaping (avoids JSONSerialization + `\/` overhead per SSE chunk).
+            self?.evaluate("jarvis.__fetchChunk(\(Self.jsString(id)),\"\(data.base64EncodedString())\")")
         }
         fetchProxy.onEnd = { [weak self] id in
             self?.evaluate("jarvis.__fetchEnd(\(Self.jsString(id)))")
@@ -78,7 +79,9 @@ final class PiRuntime: NSObject {
         else { throw PiRuntimeError.bundleMissing }
 
         let scriptURL = directory.appendingPathComponent("pi-runtime.js")
-        guard let script = try? String(contentsOf: scriptURL, encoding: .utf8) else { throw PiRuntimeError.bundleMissing }
+        guard let script = await Task.detached(priority: .userInitiated, operation: {
+            try? String(contentsOf: scriptURL, encoding: .utf8)
+        }).value else { throw PiRuntimeError.bundleMissing }
 
         tearDownWebView()
         let webView = makeWebView(runtimeScript: script)
@@ -230,6 +233,10 @@ final class PiRuntime: NSObject {
 
     func prompt(sessionID: String, text: String) async throws {
         _ = try await call("return jarvis.prompt(args)", ["args": ["sessionId": sessionID, "text": text]])
+    }
+
+    func updateSections(sessionID: String, sections: [String: String]) async throws {
+        _ = try await call("return jarvis.updateSections(args)", ["args": ["sessionId": sessionID, "sections": sections]])
     }
 
     func abort(sessionID: String) {
@@ -432,6 +439,12 @@ final class PiSession {
             }
         }
         return stream
+    }
+
+    /// Replaces named prompt sections (e.g. memory, skills) without losing the conversation.
+    func updateSections(_ sections: [String: String]) async throws {
+        guard !isClosed, let runtime else { throw PiRuntimeError.sessionClosed }
+        try await runtime.updateSections(sessionID: id, sections: sections)
     }
 
     func abort() {

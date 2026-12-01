@@ -113,10 +113,14 @@ public enum ReverbAudio {
     /// Trims silent edges in 10 ms windows, dropping an isolated edge sound of at most 120 ms
     /// (a codec burst), keeping `keep` seconds of silence at each side.
     public static func trimSilence(_ audio: [Float], sampleRate: Double = Reverb.sampleRate, threshold: Float = -50, keep: Double = 0.1) -> [Float] {
+        trimSilence(audio[...], sampleRate: sampleRate, threshold: threshold, keep: keep)
+    }
+
+    static func trimSilence(_ audio: ArraySlice<Float>, sampleRate: Double = Reverb.sampleRate, threshold: Float = -50, keep: Double = 0.1) -> [Float] {
         let window = Int(sampleRate) / 100
         let windows = audio.count / window
-        guard windows > 0 else { return audio }
-        let energies = windowEnergies(audio[...], window: window)
+        guard windows > 0 else { return Array(audio) }
+        let energies = windowEnergies(audio, window: window)
         var sounds: [(first: Int, last: Int, loud: Int)] = []
         for w in 0..<windows {
             let level = 20 * log10(sqrt(energies[w] / Double(window)) + 1e-10)
@@ -128,13 +132,25 @@ public enum ReverbAudio {
                 sounds.append((w, w, 1))
             }
         }
-        guard !sounds.isEmpty else { return audio }
+        guard !sounds.isEmpty else { return Array(audio) }
         if sounds.count > 1, sounds[0].loud <= 12 { sounds.removeFirst() }
         if sounds.count > 1, sounds[sounds.count - 1].loud <= 12 { sounds.removeLast() }
         let margin = ReverbText.roundHalfEven(keep * 100)
         let start = max(sounds[0].first - margin, 0)
         let end = min(sounds[sounds.count - 1].last + 1 + margin, windows)
-        return Array(audio[(start * window)..<(end * window)])
+        let base = audio.startIndex
+        return Array(audio[(base + start * window)..<(base + end * window)])
+    }
+
+    /// Clamps samples in place to `[-1, 1]` using Accelerate.
+    static func clampInPlace(_ audio: inout [Float]) {
+        guard !audio.isEmpty else { return }
+        var low: Float = -1
+        var high: Float = 1
+        let count = vDSP_Length(audio.count)
+        audio.withUnsafeMutableBufferPointer { buf in
+            vDSP_vclip(buf.baseAddress!, 1, &low, &high, buf.baseAddress!, 1, count)
+        }
     }
 
     /// Seconds of a reference that set the speaker's pace: no silent edges (keeping `lead`/`trail`),

@@ -23,9 +23,11 @@ final class PiFetchProxy: NSObject {
 
     private final class Entry {
         let id: String
+        let task: URLSessionDataTask
         var head: CheckedContinuation<Head, Error>?
-        init(id: String, head: CheckedContinuation<Head, Error>) {
+        init(id: String, task: URLSessionDataTask, head: CheckedContinuation<Head, Error>) {
             self.id = id
+            self.task = task
             self.head = head
         }
     }
@@ -63,7 +65,7 @@ final class PiFetchProxy: NSObject {
         if let body, !body.isEmpty { request.httpBody = body }
         let task = session.dataTask(with: request)
         return try await withCheckedThrowingContinuation { continuation in
-            tasks[task.taskIdentifier] = Entry(id: id, head: continuation)
+            tasks[task.taskIdentifier] = Entry(id: id, task: task, head: continuation)
             idToTask[id] = task.taskIdentifier
             task.resume()
         }
@@ -71,10 +73,8 @@ final class PiFetchProxy: NSObject {
 
     func cancel(id: String) {
         guard let identifier = idToTask.removeValue(forKey: id) else { return }
-        session.getAllTasks { all in
-            all.first { $0.taskIdentifier == identifier }?.cancel()
-        }
         if let entry = tasks.removeValue(forKey: identifier) {
+            entry.task.cancel()
             entry.head?.resume(throwing: CancellationError())
             entry.head = nil
         }

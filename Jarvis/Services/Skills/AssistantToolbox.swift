@@ -37,52 +37,53 @@ final class AssistantToolbox {
 
     // MARK: System prompt
 
-    var promptSections: String {
-        var out = "\n"
-        if assistant.memoryEnabled {
-            let items = memories
-            out += """
+    /// How to use memory and skills — static, so it lives in the base system prompt.
+    static let guide = """
 
-            # Memory
-            You have a persistent memory that carries across all your conversations with this user. \
-            Use `remember` when they share lasting facts or preferences (names, family, work, routines, likes and \
-            dislikes, places, recurring plans) or ask you to remember something — one short, self-contained fact per call. \
-            Use `update_memory` or `forget` (by id) when something changes or they ask you to forget it. \
-            Never store passwords, codes or other secrets. Use what you remember naturally; don't recite it.
+    # Memory
+    You have a persistent memory that carries across all your conversations with this user (see <memory>). \
+    Use `remember` when they share lasting facts or preferences (names, family, work, routines, likes and dislikes, \
+    places, recurring plans) or ask you to remember something — one short, self-contained fact per call. \
+    Use `update_memory` or `forget` (by id) when something changes or they ask you to forget it. \
+    Never store passwords, codes or other secrets. Use what you remember naturally; don't recite it.
 
-            """
-            if items.isEmpty {
-                out += "You don't remember anything about the user yet.\n"
-            } else {
-                out += "What you remember (newest first, [id] fact):\n"
-                for item in items.prefix(Self.promptMemoryLimit) { out += "- [\(item.shortID)] \(item.text)\n" }
-                if items.count > Self.promptMemoryLimit {
-                    out += "(\(items.count - Self.promptMemoryLimit) older memories are not shown; use `recall` to search them.)\n"
-                }
+    # Skills
+    Skills are saved procedures (see <available_skills>). When the user's request matches a skill's description, \
+    call `load_skill` with its name first and follow its instructions using your tools. Skills may mention scripts or \
+    command-line tools; you can't run those on this device, so accomplish the goal with the tools you have instead.
+    When the user asks you to save a routine or workflow ("make a skill for…", "whenever I say X, do Y", \
+    "remember how to…"), call `create_skill` with a short hyphenated name, a description that says when to use it, \
+    and instructions written as numbered steps that name the exact tools and arguments to call. Use `update_skill` \
+    to improve an existing one. Only search or install skills from the skills.sh directory (`find_skills`, \
+    `install_skill`) when the user asks for that.
+    """
+
+    /// Dynamic prompt sections; updated in place on a live session when they change.
+    var sections: [String: String] {
+        var memory = "<memory>\n"
+        if !assistant.memoryEnabled {
+            memory += "Memory is turned off for this assistant; don't save new memories.\n"
+        } else if memories.isEmpty {
+            memory += "You don't remember anything about the user yet.\n"
+        } else {
+            memory += "What you remember (newest first, [id] fact):\n"
+            for item in memories.prefix(Self.promptMemoryLimit) { memory += "- [\(item.shortID)] \(item.text)\n" }
+            if memories.count > Self.promptMemoryLimit {
+                memory += "(\(memories.count - Self.promptMemoryLimit) older memories are not shown; use `recall` to search them.)\n"
             }
         }
-        out += """
-
-        # Skills
-        Skills are saved procedures. When the user's request matches a skill's description, call `load_skill` \
-        with its name first and follow its instructions using your tools. Skills may mention scripts or command-line \
-        tools; you can't run those on this device, so accomplish the goal with the tools you have instead.
-        When the user asks you to save a routine or workflow ("make a skill for…", "whenever I say X, do Y", \
-        "remember how to…"), call `create_skill` with a short hyphenated name, a description that says when to use it, \
-        and instructions written as numbered steps that name the exact tools and arguments to call. Use `update_skill` \
-        to improve an existing one. Only search or install skills from the skills.sh directory (`find_skills`, \
-        `install_skill`) when the user asks for that.
-
-        """
+        memory += "</memory>"
+        var skillsText = "<available_skills>\n"
         let list = skills
-        if list.isEmpty {
-            out += "No skills are installed yet.\n"
-        } else {
-            out += "<available_skills>\n"
-            for skill in list { out += "- \(skill.name): \(skill.summary)\n" }
-            out += "</available_skills>\n"
-        }
-        return out
+        if list.isEmpty { skillsText += "No skills are installed yet.\n" }
+        for skill in list { skillsText += "- \(skill.name): \(skill.summary)\n" }
+        skillsText += "</available_skills>"
+        return ["memory": memory, "skills": skillsText]
+    }
+
+    /// Combined text (for callers that don't use sections).
+    var promptSections: String {
+        Self.guide + "\n" + sections.sorted { $0.key < $1.key }.map(\.value).joined(separator: "\n\n") + "\n"
     }
 
     // MARK: Tools

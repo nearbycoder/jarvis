@@ -1,3 +1,4 @@
+import Accelerate
 @preconcurrency import AVFoundation
 import Foundation
 
@@ -15,10 +16,15 @@ enum AudioUtils {
         samples.withUnsafeBufferPointer { input.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
         let capacity = AVAudioFrameCount(Double(samples.count) * target / source + 1024)
         guard let output = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return samples }
-        let once = OnceFlag()
+        nonisolated(unsafe) var provided = false
+        nonisolated(unsafe) let sourceBuffer = input
         var error: NSError?
         converter.convert(to: output, error: &error) { _, status in
-            if once.fire() { status.pointee = .haveData; return input }
+            if !provided {
+                provided = true
+                status.pointee = .haveData
+                return sourceBuffer
+            }
             status.pointee = .endOfStream
             return nil
         }
@@ -26,22 +32,45 @@ enum AudioUtils {
         return Array(UnsafeBufferPointer(start: data, count: Int(output.frameLength)))
     }
 
-    /// Converts any PCM buffer to mono float at `targetRate`.
-    static func monoSamples(from buffer: AVAudioPCMBuffer, targetRate: Double) -> [Float] {
+    /// Converts any PCM buffer to mono float at its native sample rate.
+    static func monoSamples(from buffer: AVAudioPCMBuffer) -> [Float] {
         let format = buffer.format
         let frames = Int(buffer.frameLength)
         guard frames > 0 else { return [] }
-        var mono = [Float](repeating: 0, count: frames)
         let channels = Int(format.channelCount)
-        if let data = buffer.floatChannelData {
-            for c in 0..<channels { for i in 0..<frames { mono[i] += data[c][i] } }
-        } else if let data = buffer.int16ChannelData {
-            for c in 0..<channels { for i in 0..<frames { mono[i] += Float(data[c][i]) / 32768 } }
-        } else if let data = buffer.int32ChannelData {
-            for c in 0..<channels { for i in 0..<frames { mono[i] += Float(data[c][i]) / 2_147_483_648 } }
+        if channels == 1, let data = buffer.floatChannelData {
+            return Array(UnsafeBufferPointer(start: data[0], count: frames))
         }
-        if channels > 1 { let scale = 1 / Float(channels); for i in 0..<frames { mono[i] *= scale } }
-        return resample(mono, from: format.sampleRate, to: targetRate)
+        var mono = [Float](repeating: 0, count: frames)
+        if let data = buffer.floatChannelData {
+            for c in 0..<channels { vDSP_vadd(mono, 1, data[c], 1, &mono, 1, vDSP_Length(frames)) }
+        } else if let data = buffer.int16ChannelData {
+            var temp = [Float](repeating: 0, count: frames)
+            var scale: Float = 1 / 32768
+            for c in 0..<channels {
+                vDSP_vflt16(data[c], 1, &temp, 1, vDSP_Length(frames))
+                vDSP_vsma(temp, 1, &scale, mono, 1, &mono, 1, vDSP_Length(frames))
+            }
+        } else if let data = buffer.int32ChannelData {
+            var temp = [Float](repeating: 0, count: frames)
+            var scale: Float = 1 / 2_147_483_648
+            for c in 0..<channels {
+                vDSP_vflt32(data[c], 1, &temp, 1, vDSP_Length(frames))
+                vDSP_vsma(temp, 1, &scale, mono, 1, &mono, 1, vDSP_Length(frames))
+            }
+        }
+        if channels > 1 {
+            var scale = 1 / Float(channels)
+            vDSP_vsmul(mono, 1, &scale, &mono, 1, vDSP_Length(frames))
+        }
+        return mono
+    }
+
+    /// Converts any PCM buffer to mono float at `targetRate`.
+    static func monoSamples(from buffer: AVAudioPCMBuffer, targetRate: Double) -> [Float] {
+        let mono = monoSamples(from: buffer)
+        guard !mono.isEmpty else { return [] }
+        return resample(mono, from: buffer.format.sampleRate, to: targetRate)
     }
 
     static func writeWAV(_ samples: [Float], sampleRate: Double, to url: URL) throws {
@@ -63,15 +92,22 @@ enum AudioUtils {
         let size = max(1, samples.count / buckets)
         var out: [Float] = []
         out.reserveCapacity(buckets)
-        var i = 0
-        while i < samples.count && out.count < buckets {
-            let end = min(samples.count, i + size)
-            var peak: Float = 0
-            for j in i..<end { peak = max(peak, abs(samples[j])) }
-            out.append(peak)
-            i = end
+        samples.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            var i = 0
+            while i < samples.count && out.count < buckets {
+                let end = min(samples.count, i + size)
+                var peak: Float = 0
+                vDSP_maxmgv(base + i, 1, &peak, vDSP_Length(end - i))
+                out.append(peak)
+                i = end
+            }
         }
-        let maxPeak = out.max() ?? 1
-        return maxPeak > 0 ? out.map { $0 / maxPeak } : out
+        var maxPeak: Float = 0
+        vDSP_maxv(out, 1, &maxPeak, vDSP_Length(out.count))
+        guard maxPeak > 0 else { return out }
+        var scale = 1 / maxPeak
+        vDSP_vsmul(out, 1, &scale, &out, 1, vDSP_Length(out.count))
+        return out
     }
 }

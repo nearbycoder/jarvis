@@ -23,6 +23,7 @@ type HostMessage =
 export type BridgeEvent =
   | { type: "textDelta"; delta: string }
   | { type: "thinkingDelta"; delta: string }
+  | { type: "toolPreparing"; name: string }
   | { type: "toolStarted"; id: string; name: string; arguments: string }
   | { type: "toolFinished"; id: string; name: string; output: string; isError: boolean }
   | { type: "messageCompleted"; text: string }
@@ -66,7 +67,12 @@ function safeJson(value: unknown): string {
 // ---------------------------------------------------------------------------------------------
 // Base64 helpers (chunks cross the bridge as base64 strings).
 
+const textEncoder = new TextEncoder();
+const uint8FromBase64 = (Uint8Array as unknown as { fromBase64?: (b64: string) => Uint8Array }).fromBase64;
+const uint8ToBase64 = (Uint8Array.prototype as unknown as { toBase64?: () => string }).toBase64;
+
 export function bytesToBase64(bytes: Uint8Array): string {
+  if (uint8ToBase64) return uint8ToBase64.call(bytes);
   let binary = "";
   const step = 0x8000;
   for (let i = 0; i < bytes.length; i += step) {
@@ -76,6 +82,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
+  if (uint8FromBase64) return uint8FromBase64(b64);
   const binary = atob(b64);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
@@ -100,11 +107,11 @@ const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
 async function bodyToBase64(body: BodyInit | null | undefined): Promise<string | undefined> {
   if (body == null) return undefined;
-  if (typeof body === "string") return bytesToBase64(new TextEncoder().encode(body));
+  if (typeof body === "string") return bytesToBase64(textEncoder.encode(body));
   if (body instanceof Uint8Array) return bytesToBase64(body);
   if (body instanceof ArrayBuffer) return bytesToBase64(new Uint8Array(body));
   if (ArrayBuffer.isView(body)) return bytesToBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
-  if (body instanceof URLSearchParams) return bytesToBase64(new TextEncoder().encode(body.toString()));
+  if (body instanceof URLSearchParams) return bytesToBase64(textEncoder.encode(body.toString()));
   if (body instanceof Blob) return bytesToBase64(new Uint8Array(await body.arrayBuffer()));
   // FormData / ReadableStream: let Response serialize it.
   const buf = await new Response(body as BodyInit).arrayBuffer();

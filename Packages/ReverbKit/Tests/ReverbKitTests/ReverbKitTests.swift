@@ -65,6 +65,8 @@ import Testing
         #expect(narrator.frames == 192)
         #expect(narrator.codes.count == 8 * 192)
         #expect(narrator.speechFrames == 192)
+        let names = try ReverbResources.presetVoiceNames()
+        #expect(names == voices.map(\.name))
     }
 
     @Test func jsonRoundTripKeepsSnakeCaseKeys() throws {
@@ -104,6 +106,9 @@ import Testing
         #expect(n.normalize("the 21st time in 1999", language: "en") == "the twenty-first time in nineteen ninety-nine")
         #expect(n.normalize("23 Grad", language: "de") == "dreiundzwanzig Grad")
         #expect(n.normalize("Hi 🙂", language: "en") == "Hi")
+        #expect(n.normalize("Dr. Smith drove 100 km/h & 5kg.", language: "en") == "Doctor Smith drove one hundred kilometers per hour and five kilograms.")
+        #expect(n.normalize("Visit https://example.com or a@b.com.", language: "en") == "Visit example dot com or a at b dot com.")
+        #expect(n.normalize("Good morning. No numbers here.", language: "en") == "Good morning. No numbers here.")
     }
 
     @Test func prepareDropsBrackets() {

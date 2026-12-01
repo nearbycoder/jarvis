@@ -75,6 +75,8 @@ interface SessionConfig {
   history?: ChatMessage[];
   mcpServers?: McpServerConfig[];
   nativeTools?: NativeToolSpec[];
+  /** Named prompt sections (e.g. memory, skills) that can later be replaced with updateSections. */
+  sections?: Record<string, string>;
 }
 
 interface ModelInfo {
@@ -88,6 +90,8 @@ interface Session {
   id: string;
   agent: Agent;
   mcpClients: McpClient[];
+  /** Section updates received while a run was streaming; applied before the next prompt. */
+  pendingSections?: Record<string, string | null>;
   unsubscribe: () => void;
   running?: Promise<void>;
 }
@@ -172,6 +176,14 @@ function truncate(text: string, limit = TOOL_OUTPUT_LIMIT): string {
   return `${text.slice(0, head)}\n…[${text.length - limit} characters truncated]…\n${text.slice(-tail)}`;
 }
 
+function applyPendingSections(session: Session) {
+  const pending = session.pendingSections;
+  if (!pending || Object.keys(pending).length === 0) return;
+  session.pendingSections = undefined;
+  const update = { role: "system", content: "", sections: pending, timestamp: Date.now() } as AgentMessage;
+  session.agent.state.messages = [...session.agent.state.messages, update];
+}
+
 function historyToMessages(history: ChatMessage[], model: Model<"openai-codex-responses">): AgentMessage[] {
   const base = Date.now() - history.length * 1000;
   return history
@@ -214,8 +226,14 @@ function nativeTool(sessionId: string, spec: NativeToolSpec): AgentTool<any> {
         name: spec.name,
         arguments: JSON.stringify(params ?? {}),
       });
-      const output = truncate(reply?.output ?? "");
-      if (reply?.isError) throw new Error(output || `${spec.name} failed`);
+      const result = reply?.output ?? "";
+      if (reply?.isError) throw new Error(truncate(result) || `${spec.name} failed`);
+      // WebMCP callers need complete JSON, including properties in the middle of large schemas.
+      const structured = spec.name === "list_app_tools" || spec.name === "call_app_tool";
+      if (structured && result.length > 128_000) {
+        throw new Error("The app's response was too large. Inspect its current state before retrying an action.");
+      }
+      const output = structured ? result : truncate(result);
       return { content: [{ type: "text", text: output }], details: undefined };
     },
   };
@@ -233,8 +251,10 @@ async function connectMcp(server: McpServerConfig): Promise<McpClient> {
   return client;
 }
 
-async function mcpTools(server: McpServerConfig, client: McpClient, taken: Set<string>): Promise<AgentTool<any>[]> {
-  const tools = await client.listTools();
+type McpToolList = Awaited<ReturnType<McpClient["listTools"]>>;
+
+/** Names and wraps a server's tools. Naming runs in server order so collisions resolve the same way every time. */
+function mcpTools(server: McpServerConfig, client: McpClient, tools: McpToolList, taken: Set<string>): AgentTool<any>[] {
   return tools.map((tool) => {
     const name = createMcpToolName(server.name || server.id, tool.name, (n) => taken.has(n));
     taken.add(name);
@@ -259,8 +279,14 @@ function subscribe(session: Session) {
     switch (event.type) {
       case "message_update": {
         const e = event.assistantMessageEvent;
-        if (e.type === "text_delta") emit(sid, { type: "textDelta", delta: e.delta });
-        else if (e.type === "thinking_delta") emit(sid, { type: "thinkingDelta", delta: e.delta });
+        if (e.type === "text_delta") {
+          emit(sid, { type: "textDelta", delta: e.delta });
+        } else if (e.type === "toolcall_start") {
+          const part = e.partial?.content?.[e.contentIndex];
+          if (part && part.type === "toolCall" && typeof part.name === "string" && part.name.length > 0) {
+            emit(sid, { type: "toolPreparing", name: part.name });
+          }
+        }
         break;
       }
       case "message_end": {
@@ -347,26 +373,47 @@ const api = {
     const taken = new Set<string>((config.nativeTools ?? []).map((t) => t.name));
     const tools: AgentTool<any>[] = (config.nativeTools ?? []).map((t) => nativeTool(config.id, t));
 
-    for (const server of config.mcpServers ?? []) {
-      try {
+    // Connect every MCP server at once: a slow server no longer delays the others.
+    const servers = config.mcpServers ?? [];
+    const connected = await Promise.allSettled(
+      servers.map(async (server) => {
         const client = await connectMcp(server);
-        mcpClients.push(client);
-        tools.push(...(await mcpTools(server, client, taken)));
-      } catch (error) {
+        try {
+          return { client, tools: await client.listTools() };
+        } catch (error) {
+          await client.close().catch(() => {});
+          throw error;
+        }
+      }),
+    );
+    connected.forEach((result, i) => {
+      const server = servers[i];
+      if (result.status === "fulfilled") {
+        mcpClients.push(result.value.client);
+        tools.push(...mcpTools(server, result.value.client, result.value.tools, taken));
+      } else {
+        const error = result.reason;
         const message = `MCP server "${server.name}" unavailable: ${error instanceof Error ? error.message : String(error)}`;
         warnings.push(message);
         log("warn", message);
       }
-    }
+    });
 
     const reasoning = config.reasoning && model.reasoning ? config.reasoning : "off";
+    const history = historyToMessages(config.history ?? [], model);
+    const sections = config.sections && Object.keys(config.sections).length > 0 ? config.sections : undefined;
+    // With sections, the leading system message carries the base prompt plus named sections that
+    // later system messages can replace by name — the transcript (and prompt cache) survive updates.
+    const leading: AgentMessage | undefined = sections
+      ? ({ role: "system", content: config.systemPrompt, sections, timestamp: Date.now() - (history.length + 1) * 1000 } as AgentMessage)
+      : undefined;
     const agent = new Agent({
       initialState: {
-        systemPrompt: config.systemPrompt,
+        ...(leading ? {} : { systemPrompt: config.systemPrompt }),
         model,
         thinkingLevel: reasoning as never,
         tools,
-        messages: historyToMessages(config.history ?? [], model),
+        messages: leading ? [leading, ...history] : history,
       },
       streamFn: getModels().streamSimple.bind(getModels()),
       sessionId: config.id,
@@ -380,10 +427,20 @@ const api = {
     return { sessionId: config.id, tools: tools.map((t) => t.name), warnings };
   },
 
+  /** Replaces named prompt sections in place (memory, skills…) without rebuilding the session. */
+  updateSections({ sessionId, sections }: { sessionId: string; sections: Record<string, string | null> }) {
+    const session = sessions.get(sessionId);
+    if (!session) throw new Error(`Unknown session ${sessionId}`);
+    session.pendingSections = { ...(session.pendingSections ?? {}), ...sections };
+    if (!session.agent.state.isStreaming) applyPendingSections(session);
+    return true;
+  },
+
   /** Starts a run and returns immediately; progress arrives as bridge events, ending with agentEnd. */
   prompt({ sessionId, text }: { sessionId: string; text: string }) {
     const session = sessions.get(sessionId);
     if (!session) throw new Error(`Unknown session ${sessionId}`);
+    if (!session.agent.state.isStreaming) applyPendingSections(session);
     if (session.agent.state.isStreaming) {
       // Barge-in while a run is active: steer the running agent.
       session.agent.steer({ role: "user", content: text, timestamp: Date.now() });

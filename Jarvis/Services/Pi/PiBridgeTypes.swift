@@ -66,9 +66,13 @@ struct PiSessionConfig: Sendable {
     var history: [PiChatMessage]
     var mcpServers: [MCPServerConfig]
     var nativeTools: [PiNativeTool]
+    /// Named prompt sections (rendered after the system prompt) that `PiSession.updateSections`
+    /// can later replace in place, keeping the transcript and prompt cache.
+    var sections: [String: String]
 
     init(id: String = UUID().uuidString, systemPrompt: String, modelId: String, reasoning: String? = nil,
-         history: [PiChatMessage] = [], mcpServers: [MCPServerConfig] = [], nativeTools: [PiNativeTool] = []) {
+         history: [PiChatMessage] = [], mcpServers: [MCPServerConfig] = [], nativeTools: [PiNativeTool] = [],
+         sections: [String: String] = [:]) {
         self.id = id
         self.systemPrompt = systemPrompt
         self.modelId = modelId
@@ -76,6 +80,7 @@ struct PiSessionConfig: Sendable {
         self.history = history
         self.mcpServers = mcpServers
         self.nativeTools = nativeTools
+        self.sections = sections
     }
 }
 
@@ -83,6 +88,7 @@ struct PiSessionConfig: Sendable {
 enum PiEvent: Sendable, Equatable {
     case textDelta(String)
     case thinkingDelta(String)
+    case toolPreparing(name: String)
     case toolStarted(id: String, name: String, arguments: String)
     case toolFinished(id: String, name: String, output: String, isError: Bool)
     case messageCompleted(String)
@@ -122,6 +128,7 @@ extension PiEvent {
         switch type {
         case "textDelta": self = .textDelta(str("delta"))
         case "thinkingDelta": self = .thinkingDelta(str("delta"))
+        case "toolPreparing": self = .toolPreparing(name: str("name"))
         case "toolStarted": self = .toolStarted(id: str("id"), name: str("name"), arguments: str("arguments"))
         case "toolFinished":
             self = .toolFinished(id: str("id"), name: str("name"), output: str("output"),
@@ -142,6 +149,7 @@ extension PiSessionConfig {
             "systemPrompt": systemPrompt,
             "modelId": modelId,
             "history": history.map { ["role": $0.role.rawValue, "text": $0.text] },
+            "sections": sections,
             "mcpServers": mcpServers.map { $0.bridgeObject() },
             "nativeTools": nativeTools.map { tool -> [String: Any] in
                 let schema = (try? JSONSerialization.jsonObject(with: Data(tool.parameters.utf8))) as? [String: Any]

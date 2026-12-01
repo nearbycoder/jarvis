@@ -30,6 +30,8 @@ targets:
       - path: Jarvis/Resources/Pi
         type: folder
         buildPhase: resources
+      # The share sheet UI, also compiled into the app for debug screenshots (-JarvisScreen share).
+      - path: JarvisShare/ShareView.swift
     dependencies:
       - package: ReverbKit
         product: ReverbKit
@@ -37,6 +39,10 @@ targets:
         product: WhisperKit
       - sdk: WebKit.framework
       - sdk: AVFAudio.framework
+      - sdk: BackgroundTasks.framework
+      - sdk: UserNotifications.framework
+      - target: JarvisShare
+        embed: true
     info:
       path: Jarvis/Info.plist
       properties:
@@ -46,7 +52,10 @@ targets:
         LSRequiresIPhoneOS: true
         ITSAppUsesNonExemptEncryption: false
         NSMicrophoneUsageDescription: Jarvis listens to your voice and transcribes it on device so you can talk to your assistants.
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, fetch, processing]
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(JARVIS_BUNDLE_ID).schedule.refresh
+          - $(JARVIS_BUNDLE_ID).schedule.run
         UILaunchScreen:
           UIColorName: AccentColor
         UIApplicationSceneManifest:
@@ -64,6 +73,12 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # Share extension hand-off (see Jarvis/Shared/ShareInbox.swift).
+        JarvisAppGroup: group.$(JARVIS_BUNDLE_ID)
+        JarvisURLScheme: $(JARVIS_BUNDLE_ID)
+        CFBundleURLTypes:
+          - CFBundleURLName: $(JARVIS_BUNDLE_ID)
+            CFBundleURLSchemes: [$(JARVIS_BUNDLE_ID)]
     configFiles:
       Debug: Config/Signing.xcconfig
       Release: Config/Signing.xcconfig
@@ -80,4 +95,48 @@ targets:
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Jarvis/Jarvis.entitlements
         OTHER_LDFLAGS: ["$(inherited)", "-all_load"]
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
+  JarvisShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: JarvisShare
+        excludes:
+          - "Info.plist"
+          - "JarvisShare.entitlements"
+          - "Preprocess.js"
+      - path: JarvisShare/Preprocess.js
+        buildPhase: resources
+      - path: Jarvis/Shared
+    info:
+      path: JarvisShare/Info.plist
+      properties:
+        CFBundleDisplayName: Jarvis
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        JarvisAppGroup: group.$(JARVIS_BUNDLE_ID)
+        JarvisURLScheme: $(JARVIS_BUNDLE_ID)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionJavaScriptPreprocessingFile: Preprocess
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebPageWithMaxCount: 1
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_NAME: JarvisShare
+        PRODUCT_BUNDLE_IDENTIFIER: $(JARVIS_BUNDLE_ID).share
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: JarvisShare/JarvisShare.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64

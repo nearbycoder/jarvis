@@ -7,24 +7,26 @@ struct TranscriptView: View {
     @Binding var showAccount: Bool
 
     var body: some View {
+        let messages = controller.messages
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 setupCards
-                if controller.messages.isEmpty && controller.streamingText.isEmpty {
+                if messages.isEmpty && controller.streamingText.isEmpty {
                     greeting
                 }
-                ForEach(controller.messages) { message in
+                ForEach(messages) { message in
+                    let isSpeakingThis = controller.phase == .speaking && !message.isUser
+                        && (controller.speakingMessageID == message.id
+                            || (controller.speakingMessageID == nil && message.id == messages.last?.id))
                     MessageBubble(text: message.text, isUser: message.isUser, tint: assistant.tint.color,
-                                  tools: message.toolCalls)
+                                  tools: message.toolCalls, fileIDs: message.fileIDs, appIDs: message.appIDs,
+                                  contextLabel: message.contextLabel,
+                                  backgroundTaskTitle: message.backgroundTaskTitle,
+                                  attachment: message.hasAttachment ? .init(title: message.attachmentTitle, url: message.attachmentURL) : nil,
+                                  isStreaming: isSpeakingThis)
                         .id(message.id)
                 }
-                if !controller.tools.isEmpty && controller.phase != .idle {
-                    ToolActivityRow(tools: controller.tools, tint: assistant.tint.color)
-                }
-                if !controller.streamingText.isEmpty {
-                    MessageBubble(text: controller.streamingText, isUser: false, tint: assistant.tint.color, tools: [],
-                                  isStreaming: true)
-                }
+                StreamingTranscriptArea(controller: controller, tint: assistant.tint.color)
                 if let error = controller.errorMessage {
                     ErrorBanner(message: error) { controller.errorMessage = nil }
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -33,13 +35,13 @@ struct TranscriptView: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 12)
-            .animation(.smooth, value: controller.messages.count)
+            .animation(.smooth, value: messages.count)
             .animation(.smooth, value: controller.errorMessage)
         }
         // Short content (empty state) is centered; an empty conversation opens at the top so setup
         // cards stay visible on small screens (Duo cover display); chats stick to the newest message.
         .defaultScrollAnchor(.center, for: .alignment)
-        .defaultScrollAnchor(controller.messages.isEmpty ? .top : .bottom, for: .initialOffset)
+        .defaultScrollAnchor(messages.isEmpty ? .top : .bottom, for: .initialOffset)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .all)
@@ -118,17 +120,49 @@ struct SetupCard: View {
     }
 }
 
+/// The newest words stay visible as tokens arrive, including replies with paragraph breaks.
+struct LiveReplyLine: View {
+    let text: String
+
+    var body: some View {
+        // Bound layout work per token for long replies. The transcript keeps the entire message.
+        let tail = text.suffix(1024).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        Text(verbatim: tail)
+            .lineLimit(1)
+            .truncationMode(.head)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct MessageBubble: View {
+    struct Attachment: Equatable {
+        var title: String
+        var url: String
+    }
+
     var text: String
     var isUser: Bool
     var tint: Color
     var tools: [String]
+    var fileIDs: [String] = []
+    var appIDs: [String] = []
+    var contextLabel: String = ""
+    var backgroundTaskTitle: String = ""
+    var attachment: Attachment?
     var isStreaming = false
+
+    /// Images, tables and code use the full width instead of hugging the text.
+    private var isWide: Bool { !isUser && (text.contains("![") || text.contains("\n|") || text.contains("```")) }
 
     var body: some View {
         HStack {
             if isUser { Spacer(minLength: 48) }
             VStack(alignment: isUser ? .trailing : .leading, spacing: 6) {
+                if !backgroundTaskTitle.isEmpty {
+                    Label("Background · \(backgroundTaskTitle)", systemImage: "cpu")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(tint)
+                }
                 if !tools.isEmpty {
                     HStack(spacing: 6) {
                         ForEach(tools.prefix(4), id: \.self) { name in
@@ -138,8 +172,15 @@ struct MessageBubble: View {
                         }
                     }
                 }
-                Text(attributed)
+                if let attachment { SharedArticleCard(attachment: attachment, tint: tint) }
+                if !contextLabel.isEmpty {
+                    Label(contextLabel, systemImage: "app.badge")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                content
                     .textSelection(.enabled)
+                    .frame(maxWidth: isStreaming || isWide ? .infinity : nil, alignment: .leading)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(isUser ? .regular.tint(tint.opacity(0.55)) : .regular,
@@ -151,20 +192,48 @@ struct MessageBubble: View {
                                 .symbolEffect(.pulse)
                         }
                     }
+                ForEach(fileIDs, id: \.self) { GeneratedFileCard(fileID: $0, tint: tint) }
+                ForEach(appIDs, id: \.self) { CanvasAppCard(shortID: $0) }
             }
             if !isUser { Spacer(minLength: 48) }
         }
         .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
     }
 
-    private var attributed: AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
+    @ViewBuilder
+    private var content: some View {
+        if isStreaming {
+            LiveReplyLine(text: text)
+                .padding(.trailing, 8)
+        } else if isUser {
+            Text(Markdown.inline(text))
+        } else {
+            RichText(text: text)
+        }
     }
 
     private func prettyTool(_ name: String) -> String {
         let base = name.hasPrefix("mcp__") ? (name.split(separator: "__").last.map(String.init) ?? name) : name
         return base.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
+/// Isolates live streaming deltas and tool chips so token updates don't re-evaluate historical bubbles.
+private struct StreamingTranscriptArea: View {
+    let controller: ConversationController
+    let tint: Color
+
+    var body: some View {
+        if !controller.tools.isEmpty && controller.phase != .idle {
+            ToolActivityRow(tools: controller.tools, tint: tint)
+        }
+        if !controller.streamingText.isEmpty {
+            MessageBubble(text: controller.streamingText, isUser: false, tint: tint, tools: [],
+                          fileIDs: controller.streamingFileIDs, appIDs: controller.streamingAppIDs, isStreaming: true)
+        } else {
+            ForEach(controller.streamingFileIDs, id: \.self) { GeneratedFileCard(fileID: $0, tint: tint) }
+            ForEach(controller.streamingAppIDs, id: \.self) { CanvasAppCard(shortID: $0) }
+        }
     }
 }
 
@@ -183,5 +252,37 @@ struct ToolActivityRow: View {
             }
         }
         .scrollClipDisabled()
+    }
+}
+
+/// The article or link a request was shared with (share sheet). Tap to open it.
+struct SharedArticleCard: View {
+    var attachment: MessageBubble.Attachment
+    var tint: Color
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            if let url = URL(string: attachment.url) { openURL(url) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.text.image")
+                    .foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(attachment.title.isEmpty ? "Shared article" : attachment.title)
+                        .font(.footnote.weight(.semibold))
+                        .lineLimit(2)
+                    if let host = URL(string: attachment.url)?.host() {
+                        Text(host).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: 300, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14, style: .continuous))
+        .disabled(URL(string: attachment.url) == nil)
     }
 }

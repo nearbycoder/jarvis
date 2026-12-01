@@ -5,5 +5,10 @@
 	<!-- On-device Whisper + Reverb models need more than the default memory limit. -->
 	<key>com.apple.developer.kernel.increased-memory-limit</key>
 	<true/>
+	<!-- Shared with the share extension (articles sent from the share sheet). -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.$(JARVIS_BUNDLE_ID)</string>
+	</array>
 </dict>
 </plist>

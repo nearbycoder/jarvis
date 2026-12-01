@@ -6,16 +6,20 @@ import SwiftData
 enum DataSeeder {
     static func seedIfNeeded(context: ModelContext, voices: VoiceService) async {
         // Preset voices (re-synced every launch so new presets appear after updates).
-        let presets = voices.presetVoices()
+        // Check names first so normal launches don't decode all 16 JSON payloads.
         let existing = (try? context.fetch(FetchDescriptor<VoiceProfile>(predicate: #Predicate { $0.isPreset }))) ?? []
         let existingKeys = Set(existing.compactMap(\.presetKey))
-        for preset in presets where !existingKeys.contains(preset.name) {
-            guard let data = try? preset.jsonData() else { continue }
-            context.insert(VoiceProfile(name: displayName(forPreset: preset.name), language: preset.language,
-                                        transcript: preset.transcript, voiceData: data, isPreset: true,
-                                        presetKey: preset.name, durationSeconds: preset.duration))
+        let missingNames = voices.presetVoiceNames().filter { !existingKeys.contains($0) }
+        if !missingNames.isEmpty {
+            for name in missingNames {
+                guard let preset = voices.presetVoice(named: name),
+                      let data = try? preset.jsonData() else { continue }
+                context.insert(VoiceProfile(name: displayName(forPreset: preset.name), language: preset.language,
+                                            transcript: preset.transcript, voiceData: data, isPreset: true,
+                                            presetKey: preset.name, durationSeconds: preset.duration))
+            }
+            try? context.save()
         }
-        try? context.save()
 
         let assistantCount = (try? context.fetchCount(FetchDescriptor<Assistant>())) ?? 0
         guard assistantCount == 0 else { return }
