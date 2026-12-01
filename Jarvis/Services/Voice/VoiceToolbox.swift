@@ -222,6 +222,7 @@ final class VoiceToolbox {
         )
 
         // 3. DSP cleanliness & single-speaker window selection (strictly <= 19.5 s for Reverb's 20 s limit).
+        try Task.checkCancellation()
         let candidates = try VoiceAudioProcessor.selectCleanCandidates(
             from: decodedSamples,
             sampleRate: VoiceAudioProcessor.targetSampleRate,
@@ -234,6 +235,7 @@ final class VoiceToolbox {
         var lastTranscriptIssue = "No clean speech transcript found."
 
         for candidate in candidates {
+            try Task.checkCancellation()
             let audio16k = AudioUtils.resample(candidate.samples, from: VoiceAudioProcessor.targetSampleRate, to: 16_000)
             let heard: DetailedTranscript
             #if DEBUG
@@ -273,6 +275,7 @@ final class VoiceToolbox {
         }
 
         // 5. Clone the clean single-speaker clip on device with Reverb.
+        try Task.checkCancellation()
         let clonedVoice: ReverbVoice
         #if DEBUG
         if let override = Self.cloneOverrideForTesting {
@@ -299,6 +302,7 @@ final class VoiceToolbox {
         #endif
 
         // 6. Save VoiceProfile + reference WAV clip, and apply to the assistant immediately.
+        try Task.checkCancellation()
         let profile = VoiceProfile(
             name: name,
             language: language,

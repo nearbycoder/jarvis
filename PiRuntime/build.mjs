@@ -20,9 +20,6 @@ const nodeStubs = {
   setup(b) {
     b.onResolve({ filter: /.*/ }, (args) => {
       if (args.path === "crypto" || args.path === "node:crypto") return { path: cryptoShim };
-      if (args.path === "buffer" || args.path === "node:buffer") {
-        return { path: join(here, "node_modules/buffer/index.js") };
-      }
       if (nodeBuiltins.has(args.path) || args.path.startsWith("node:")) return { path: emptyShim };
       return undefined;
     });

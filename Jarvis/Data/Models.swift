@@ -55,7 +55,7 @@ final class Assistant {
     }
 
     var latestConversation: Conversation? {
-        conversations.max(by: { $0.updatedAt < $1.updatedAt })
+        conversations.newest(by: \.updatedAt)
     }
 }
 
@@ -144,12 +144,31 @@ final class Conversation {
         self.updatedAt = Date()
     }
 
+    /// Oldest first. Each `createdAt` is read once: a model attribute read is far costlier than a
+    /// comparison, and sorting on the attribute directly reads two per comparison.
     var orderedMessages: [ChatMessage] {
-        messages.sorted { $0.createdAt < $1.createdAt }
+        messages.map { (date: $0.createdAt, message: $0) }.sorted { $0.date < $1.date }.map(\.message)
     }
 
+    /// The newest message, fetched as a single row so asking for it never loads the whole conversation.
     var latestMessage: ChatMessage? {
-        messages.max(by: { $0.createdAt < $1.createdAt })
+        guard let modelContext else { return messages.newest(by: \.createdAt) }
+        do { return try modelContext.fetch(ChatMessage.latest(in: id)).first }
+        catch { return messages.newest(by: \.createdAt) }
+    }
+}
+
+extension Sequence {
+    /// The element with the greatest `date` (the first one on ties, like `max(by:)`), reading the
+    /// date once per element instead of twice per comparison.
+    func newest(by date: (Element) -> Date) -> Element? {
+        var best: (element: Element, date: Date)?
+        for element in self {
+            let candidate = date(element)
+            if let current = best, candidate <= current.date { continue }
+            best = (element, candidate)
+        }
+        return best?.element
     }
 }
 
@@ -194,6 +213,13 @@ final class ChatMessage {
     }
 
     var isUser: Bool { role == "user" }
+
+    static func latest(in conversationID: UUID) -> FetchDescriptor<ChatMessage> {
+        var descriptor = FetchDescriptor<ChatMessage>(predicate: #Predicate { $0.conversation?.id == conversationID },
+                                                      sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
+        descriptor.fetchLimit = 1
+        return descriptor
+    }
 
     var hasAttachment: Bool { !attachmentURL.isEmpty || !attachmentText.isEmpty }
 
@@ -260,8 +286,6 @@ final class MCPServer {
             headersJSON = String(decoding: data, as: UTF8.self)
         }
     }
-
-
 }
 
 // MARK: - Memory

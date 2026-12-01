@@ -1,5 +1,5 @@
 # Jarvis — common tasks. Run `make help`.
-.PHONY: help bootstrap project open pi test-reverb mock selftest
+.PHONY: help bootstrap project open pi test-reverb bench mock selftest
 
 SIM ?= iPhone 17
 
@@ -9,6 +9,7 @@ help:
 	@echo "make open        Generate and open the project in Xcode"
 	@echo "make pi          Rebuild the bundled Pi harness (PiRuntime → Jarvis/Resources/Pi)"
 	@echo "make test-reverb Run ReverbKit unit tests (macOS)"
+	@echo "make bench       Benchmark native processing (optional BASELINE=<git revision>)"
 	@echo "make mock        Start the mock ChatGPT + MCP servers used by the self-test"
 	@echo "make selftest    Build, install and run the in-app self-test on a simulator (SIM=\"$(SIM)\")"
 
@@ -27,6 +28,9 @@ pi:
 
 test-reverb:
 	@cd Packages/ReverbKit && swift test
+
+bench:
+	@python3 Tools/benchmarks/native.py $(if $(BASELINE),--baseline "$(BASELINE)")
 
 mock:
 	@node Tools/mock-server/mock.mjs

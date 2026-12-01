@@ -143,6 +143,7 @@ struct CanvasWebView: UIViewRepresentable {
             if (json.length > 64000) throw Error("App tool result is too large.");
             return json;
             """
+            try Task.checkCancellation()
             let result = try await webView.callAsyncJavaScript(script,
                 arguments: ["host": host, "name": name as Any? ?? NSNull(), "args": arguments], in: nil, contentWorld: .page)
             guard let text = result as? String else { throw ToolError("The app returned an unreadable result.") }

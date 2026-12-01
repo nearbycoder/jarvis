@@ -53,9 +53,16 @@ final class ConversationController {
         }
     }
 
-    private(set) var phase: Phase = .idle
+    private(set) var phase: Phase = .idle { didSet { refreshLiveReplyFlags() } }
     private var preparingMicrophone = false
-    private(set) var streamingText = ""
+    private(set) var streamingText = "" { didSet { refreshLiveReplyFlags() } }
+    /// Whether reply text is streaming in. Flips only when streaming starts or stops, so views that
+    /// need the fact (not the text) aren't re-evaluated for every token.
+    private(set) var isStreamingReply = false
+    /// Whether `liveReplyText` has anything to show. Flips only on transitions, like `isStreamingReply`.
+    private(set) var hasLiveReply = false
+    /// The finished reply being read aloud.
+    private var speakingText = "" { didSet { refreshLiveReplyFlags() } }
     private(set) var tools: [ToolActivity] = []
     /// Documents the agent made during the reply in progress.
     private(set) var streamingFileIDs: [String] = []
@@ -117,12 +124,14 @@ final class ConversationController {
     /// Live text while generating, then the saved text while the voice finishes playing.
     var liveReplyText: String {
         if !streamingText.isEmpty { return streamingText }
-        guard phase == .speaking else { return "" }
-        if let id = speakingMessageID, let msg = conversation.messages.first(where: { $0.id == id }) {
-            return msg.text
-        }
-        guard let latest = conversation.latestMessage, !latest.isUser else { return "" }
-        return latest.text
+        return phase == .speaking ? speakingText : ""
+    }
+
+    private func refreshLiveReplyFlags() {
+        let streaming = !streamingText.isEmpty
+        if streaming != isStreamingReply { isStreamingReply = streaming }
+        let live = streaming || (phase == .speaking && !speakingText.isEmpty)
+        if live != hasLiveReply { hasLiveReply = live }
     }
 
     /// One-shot signal telling `ConversationView` to open an app created or updated by a completed background task.
@@ -905,11 +914,11 @@ final class ConversationController {
                                 bgTask.streamingText = fullText
                                 lastUIUpdate = now
                             }
-                        case .thinkingDelta:
+                        case .thinking:
                             if !bgTask.tools.contains(where: \.isRunning) { bgTask.activityText = "Thinking…" }
                         case .toolPreparing(let name):
                             bgTask.activityText = BackgroundTask.preparingLabel(for: name)
-                        case .toolStarted(let id, let name, _):
+                        case .toolStarted(let id, let name):
                             bgTask.tools.append(ToolActivity(id: id, name: name, isRunning: true, isError: false))
                             bgTask.activityText = BackgroundTask.runningLabel(for: name)
                             if !fullText.isEmpty && !fullText.hasSuffix("\n") { fullText += "\n\n" }
@@ -934,7 +943,7 @@ final class ConversationController {
                             if !bgTask.tools.contains(where: \.isRunning) {
                                 bgTask.activityText = bgTask.kind.activeVerb
                             }
-                        case .messageCompleted, .agentEnd:
+                        case .agentEnd:
                             break
                         case .error(let message):
                             failure = message
@@ -962,9 +971,9 @@ final class ConversationController {
                                 self.streamingText = self.activeStreamText
                             }
                         }
-                    case .thinkingDelta, .toolPreparing:
+                    case .thinking, .toolPreparing:
                         break
-                    case .toolStarted(let id, let name, _):
+                    case .toolStarted(let id, let name):
                         tools.append(ToolActivity(id: id, name: name, isRunning: true, isError: false))
                         if !usedTools.contains(name) { usedTools.append(name) }
                         if !fullText.isEmpty && !fullText.hasSuffix("\n") {
@@ -992,8 +1001,6 @@ final class ConversationController {
                                 }
                             }
                         }
-                    case .messageCompleted:
-                        break
                     case .agentEnd:
                         break
                     case .error(let message):
@@ -1041,6 +1048,7 @@ final class ConversationController {
             }
             if let pipeline {
                 pipeline.finish()
+                speakingText = trimmed
                 setReplyPhase(.speaking)
                 enableBargeIn()
                 await pipeline.waitUntilDone()
@@ -1264,6 +1272,7 @@ final class ConversationController {
         }
 
         speakingMessageID = savedMessage?.id
+        speakingText = spokenText
         followUpAfterReply = wasFollowUpListening || task.originatedByVoice || task.speakOnDelivery || lastTurnByVoice
         loopEnabled = wasHandsFreeLoop
         phase = .speaking
@@ -1315,6 +1324,7 @@ final class ConversationController {
         app.audio.stopPlayback()
 
         speakingMessageID = target.id
+        speakingText = spokenText
         followUpAfterReply = true
         phase = .speaking
         enableBargeIn()

@@ -135,6 +135,17 @@ enum SelfTest {
                 guard tools.contains("add") else { throw SelfTestError("tools: \(tools)") }
                 return "tools: \(tools)"
             }
+            if let mcpBase = mcpURL.flatMap(URL.init(string:)).map(MCPOAuth.origin(of:)) {
+                await record("pi.mcp.largeSSE") {
+                    let url = mcpBase.appending(path: "mcp-sse").appending(queryItems: [URLQueryItem(name: "pad", value: "4096")])
+                    let config = MCPServerConfig(name: "large", url: url.absoluteString, headers: [:])
+                    let tools = try await runtime.probeMCPTools(config)
+                    let expected = "Echo text" + String(repeating: " padding", count: 4096 * 128)
+                    guard tools.map(\.name) == ["add", "echo"], tools[1].description == expected
+                    else { throw SelfTestError("Incomplete tool list from the 4 MiB SSE event") }
+                    return "Received all \(expected.utf8.count) description bytes"
+                }
+            }
             var session: PiSession?
             await record("pi.session") {
                 try await runtime.start()
@@ -164,6 +175,56 @@ enum SelfTest {
                 }
             }
             session?.close()
+            await record("pi.turn.interruptAndReplace") {
+                enum ToolState { case started, cancelled }
+                let (states, progress) = AsyncStream<ToolState>.makeStream()
+                let slowTool = PiNativeTool(name: "current_datetime", description: "Current date and time",
+                                            parameters: #"{"type":"object","properties":{}}"#) { _ in
+                    defer { progress.finish() }
+                    progress.yield(.started)
+                    do {
+                        try await Task.sleep(for: .seconds(3))
+                    } catch is CancellationError {
+                        progress.yield(.cancelled)
+                        throw CancellationError()
+                    }
+                    return "Tuesday noon"
+                }
+                let session = try await runtime.makeSession(PiSessionConfig(
+                    id: "selftest-interrupt", systemPrompt: "You are a test.", modelId: "gpt-6.2-sol",
+                    nativeTools: [slowTool]))
+                defer { session.close() }
+                let timeout = Task {
+                    try await Task.sleep(for: .seconds(10))
+                    progress.finish()
+                    session.close()
+                }
+                defer { timeout.cancel() }
+
+                var handler = states.makeAsyncIterator()
+                for try await event in session.send("What time is it?") {
+                    if case .error(let message) = event { throw SelfTestError(message) }
+                    guard case .toolStarted(_, "current_datetime") = event else { continue }
+                    guard await handler.next() == .started else { throw SelfTestError("Native handler did not start") }
+                    session.abort()
+                    var text = ""
+                    var ended = false
+                    for try await replacement in session.send("Say hello") {
+                        switch replacement {
+                        case .error(let message): throw SelfTestError(message)
+                        case .toolFinished: throw SelfTestError("Interrupted tool reached the replacement stream")
+                        case .textDelta(let delta): text += delta
+                        case .agentEnd: ended = true
+                        default: break
+                        }
+                    }
+                    guard ended, text.hasPrefix("Hello from the mock Codex backend!"), text.hasSuffix(".")
+                    else { throw SelfTestError("Incomplete replacement reply: \(text)") }
+                    guard await handler.next() == .cancelled else { throw SelfTestError("Native handler kept running after abort") }
+                    return text
+                }
+                throw SelfTestError("The delayed tool did not start")
+            }
             runtime.shutdown()
 
             // MCP auth: OAuth discovery/registration/refresh + header auth against the mock.
@@ -1320,7 +1381,10 @@ enum SelfTest {
                 containsBackgroundAudioMarker: false
             )
         }
+        let cancelledCloneName = "Cancelled SelfTest " + UUID().uuidString
         VoiceToolbox.cloneOverrideForTesting = { name, samples, rate, transcript, language in
+            // Model an encoder that finishes its work even after the surrounding task is cancelled.
+            if name == cancelledCloneName { withUnsafeCurrentTask { $0?.cancel() } }
             let frames = max(25, min(480, Int(Double(samples.count) / rate * 25.0)))
             return ReverbVoice(
                 name: name,
@@ -1404,6 +1468,18 @@ enum SelfTest {
         let cloneCalls = bgTask.tools.filter { $0.name == "clone_voice_from_url" }
         guard cloneCalls.count == 2, cloneCalls[0].isError, !cloneCalls[1].isError else {
             throw SelfTestError("Expected noisy clip rejection + clean retry; calls=\(cloneCalls)")
+        }
+
+        let voices = VoiceToolbox(assistant: assistant, app: app, context: context)
+        let cancelled = Task {
+            try await voices.cloneVoiceFromURL(#"{"url":"\#(mockBase)/voice-clean.wav","name":"\#(cancelledCloneName)","apply_to_assistant":true}"#)
+        }
+        do {
+            _ = try await cancelled.value
+            throw SelfTestError("The cancelled clone completed")
+        } catch is CancellationError {}
+        guard assistant.voiceID == newVoiceID, !voices.voices.contains(where: { $0.name == cancelledCloneName }) else {
+            throw SelfTestError("The cancelled clone changed the voice library or assistant voice")
         }
 
         return "DSP clean/noisy/multi-speaker gates ok (\(String(format: "%.1fs", bestClean.durationSeconds)) solo passed); background worker rejected noisy clip, cloned clean clip, saved VoiceProfile + WAV, and switched assistant voice ok"

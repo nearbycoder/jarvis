@@ -147,7 +147,7 @@ final class AssistantToolbox {
             ) { [self] json in
                 let id = try ToolArguments(json).requiredString("id")
                 let package = try await SkillsDirectory.download(id)
-                return await self.installDownloaded(package)
+                return try await self.installDownloaded(package)
             },
         ]
     }
@@ -264,7 +264,8 @@ final class AssistantToolbox {
         return "Updated skill \(skill.name)."
     }
 
-    func installDownloaded(_ package: SkillsDirectory.Package) -> String {
+    private func installDownloaded(_ package: SkillsDirectory.Package) throws -> String {
+        try Task.checkCancellation()
         let skill = SkillsDirectory.install(package, for: [assistant], context: context)
         return "Installed \(skill.name) from skills.sh: \(skill.summary)"
     }

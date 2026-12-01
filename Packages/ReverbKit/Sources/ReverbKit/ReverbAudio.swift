@@ -187,8 +187,14 @@ public enum ReverbAudio {
         append(UInt32(16)); append(UInt16(1)); append(UInt16(1)); append(UInt32(sampleRate)); append(UInt32(sampleRate) * 2)
         append(UInt16(2)); append(UInt16(16))
         data.append(contentsOf: Array("data".utf8)); append(UInt32(bytes))
-        data.reserveCapacity(data.count + bytes)
-        for s in samples { append(Int16(max(-1, min(1, s)) * 32767)) }
+        let headerBytes = data.count
+        data.count += bytes
+        data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+            for (i, sample) in samples.enumerated() {
+                let pcm = Int16(max(-1, min(1, sample)) * 32767).littleEndian
+                buffer.storeBytes(of: pcm, toByteOffset: headerBytes + i * 2, as: Int16.self)
+            }
+        }
         return data
     }
 

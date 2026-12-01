@@ -92,6 +92,12 @@ import Testing
         #expect(chunks.allSatisfy { $0.split(separator: " ").count <= 3 })
     }
 
+    @Test func partitionRetainsQuotedAndMultilingualBoundaries() {
+        let text = "One two!” Three four, five six. 七。 八 九"
+        let chunks = ReverbText.partition(text, maxDuration: 3, duration: { Double($0.split(separator: " ").count) })
+        #expect(chunks == ["One two!”", "Three four,", "five six. 七。", "八 九"])
+    }
+
     @Test func pauses() {
         #expect(ReverbText.pauseAfter("Done.") == 0.375)
         #expect(ReverbText.pauseAfter("Really?\"") == 0.5)
@@ -117,6 +123,14 @@ import Testing
 }
 
 @Suite struct AudioTests {
+    @Test func wavEncodesClippedLittleEndianSamples() {
+        let wav = ReverbAudio.wavData([-2, -0.5, 0, 0.5, 2])
+        #expect(wav.count == 54)
+        #expect(Array(wav[40..<44]) == [10, 0, 0, 0])
+        #expect(Array(wav.dropFirst(44)) == [0x01, 0x80, 0x01, 0xc0, 0, 0, 0xff, 0x3f, 0xff, 0x7f])
+        #expect(ReverbAudio.wavData([]).count == 44)
+    }
+
     @Test func trimSilenceKeepsSpeechWithMargin() {
         let sr = Reverb.sampleRate
         var audio = [Float](repeating: 0, count: Int(sr))                  // 1 s silence

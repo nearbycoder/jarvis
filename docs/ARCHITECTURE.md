@@ -82,10 +82,10 @@ struct PiNativeTool { name; description; parameters: JSON schema (String); handl
   func abort()
   func close()
 }
-enum PiEvent { case textDelta(String), thinkingDelta(String),
-               toolStarted(id: String, name: String, arguments: String),
+enum PiEvent { case textDelta(String), thinking, toolPreparing(name: String),
+               toolStarted(id: String, name: String),
                toolFinished(id: String, name: String, output: String, isError: Bool),
-               messageCompleted(String), agentEnd, error(String) }
+               agentEnd, error(String) }
 ```
 
 JS bridge: Swift → JS via `callAsyncJavaScript("return await jarvis.<fn>(args)")`;

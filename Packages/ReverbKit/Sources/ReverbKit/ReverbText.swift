@@ -58,62 +58,57 @@ public enum ReverbText {
         return (pauses[mark] ?? 0) / 1000
     }
 
-    private static let closers = try! NSRegularExpression(pattern: #"["'”’»)\]}]+$"#)
-    private static let endOfSentence = try! NSRegularExpression(pattern: #"[.?!;…|।॥¿¡。．！？；]"#)
-    private static let pause = try! NSRegularExpression(pattern: #"[,:—«»、，：〜～]"#)
+    private static let closingQuotes = CharacterSet(charactersIn: "\"'”’»)]}")
+    private static let endOfSentence = CharacterSet(charactersIn: ".?!;…|।॥¿¡。．！？；")
+    private static let pause = CharacterSet(charactersIn: ",:—«»、，：〜～")
 
-    private static func lastMark(_ word: String) -> String {
-        let ns = word as NSString
-        let stripped = closers.stringByReplacingMatches(in: word, range: NSRange(location: 0, length: ns.length), withTemplate: "")
-        return String(stripped.suffix(1))
-    }
-
-    private static func splitAfter(_ words: [String], boundary: NSRegularExpression) -> [[String]] {
-        var runs: [[String]] = [[]]
-        for word in words {
-            runs[runs.count - 1].append(word)
-            let mark = lastMark(word)
-            if !mark.isEmpty, boundary.firstMatch(in: mark, range: NSRange(location: 0, length: (mark as NSString).length)) != nil {
-                runs.append([])
+    private static func splitAfter(_ words: ArraySlice<Substring>, boundary: CharacterSet) -> [ArraySlice<Substring>] {
+        var runs: [ArraySlice<Substring>] = []
+        var start = words.startIndex
+        for index in words.indices {
+            var word = words[index]
+            while let last = word.unicodeScalars.last, closingQuotes.contains(last) {
+                word.unicodeScalars.removeLast()
+            }
+            if let last = word.last, last.unicodeScalars.contains(where: boundary.contains) {
+                runs.append(words[start...index])
+                start = index + 1
             }
         }
-        return runs.filter { !$0.isEmpty }
+        if start < words.endIndex { runs.append(words[start...]) }
+        return runs
     }
 
     /// Greedy split into chunks of at most `maxDuration` seconds: whole sentences first,
     /// then other punctuation, then words. Joined with spaces, the chunks give back the text.
     public static func partition(_ text: String, maxDuration: Double, duration: (String) -> Double, fits extra: ((String) -> Bool)? = nil) -> [String] {
-        func fits(_ words: [String]) -> Bool {
-            let chunk = words.joined(separator: " ")
-            return duration(chunk) <= maxDuration && (extra?(chunk) ?? true)
-        }
-        let boundaries = [endOfSentence, pause]
-        let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        var queue: [(words: [String], level: Int)] = splitAfter(words, boundary: endOfSentence).map { ($0, 0) }
+        let words = text.split(whereSeparator: { $0.isWhitespace })[...]
+        // Keep the next unit at the end so retrying or subdividing it doesn't shift the rest of the reply.
+        var pending = splitAfter(words, boundary: endOfSentence).reversed().map { (words: $0, canSplitAtPause: true) }
         var chunks: [String] = []
-        var current: [String] = []
+        var current = ""
 
-        while !queue.isEmpty {
-            let unit = queue.removeFirst()
-            if fits(current + unit.words) {
-                current += unit.words
+        while let unit = pending.popLast() {
+            let text = unit.words.joined(separator: " ")
+            let candidate = current.isEmpty ? text : current + " " + text
+            if duration(candidate) <= maxDuration && (extra?(candidate) ?? true) {
+                current = candidate
             } else if !current.isEmpty {
-                chunks.append(current.joined(separator: " "))
-                current = []
-                queue.insert(unit, at: 0)
+                chunks.append(current)
+                current = ""
+                pending.append(unit)
             } else if unit.words.count == 1 {
-                chunks.append(unit.words[0])
+                chunks.append(text)
             } else {
-                var level = unit.level + 1
-                var pieces = level < boundaries.count ? splitAfter(unit.words, boundary: boundaries[level]) : []
-                if pieces.count < 2 {
-                    level = boundaries.count
-                    pieces = unit.words.map { [$0] }
+                let phrases = unit.canSplitAtPause ? splitAfter(unit.words, boundary: pause) : []
+                if phrases.count > 1 {
+                    pending.append(contentsOf: phrases.reversed().map { ($0, false) })
+                } else {
+                    pending.append(contentsOf: unit.words.indices.reversed().map { (unit.words[$0...$0], false) })
                 }
-                queue.insert(contentsOf: pieces.map { ($0, level) }, at: 0)
             }
         }
-        if !current.isEmpty { chunks.append(current.joined(separator: " ")) }
+        if !current.isEmpty { chunks.append(current) }
         return chunks
     }
 

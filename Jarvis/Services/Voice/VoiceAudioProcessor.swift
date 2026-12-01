@@ -136,6 +136,8 @@ enum VoiceAudioProcessor {
         let finalExt = preferredFileExtension(for: response.url ?? resolvedURL, mimeType: mime.isEmpty ? nil : mime)
         let outURL = tempDir.appending(path: "jarvis-voice-\(UUID().uuidString).\(finalExt.isEmpty ? fileExt : finalExt)")
         FileManager.default.createFile(atPath: outURL.path, contents: nil)
+        var complete = false
+        defer { if !complete { try? FileManager.default.removeItem(at: outURL) } }
         let handle = try FileHandle(forWritingTo: outURL)
         defer { try? handle.close() }
 
@@ -153,9 +155,9 @@ enum VoiceAudioProcessor {
         }
         if !chunk.isEmpty { try handle.write(contentsOf: chunk) }
         guard total > 4_096 else {
-            try? FileManager.default.removeItem(at: outURL)
             throw ToolError("Downloaded audio file was empty or too small (\(total) bytes).")
         }
+        complete = true
         return (outURL, false)
     }
 

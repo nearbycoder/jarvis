@@ -7,9 +7,16 @@ struct ConversationHistoryView: View {
     @Environment(\.dismiss) private var dismiss
     let assistant: Assistant
     var onSelect: (Conversation) -> Void
+    /// This assistant's non-empty conversations, newest first. SwiftData keeps the list current, so
+    /// rendering doesn't filter, sort or load every conversation's messages.
+    @Query private var conversations: [Conversation]
 
-    private var conversations: [Conversation] {
-        assistant.conversations.filter { !$0.messages.isEmpty }.sorted { $0.updatedAt > $1.updatedAt }
+    init(assistant: Assistant, onSelect: @escaping (Conversation) -> Void) {
+        self.assistant = assistant
+        self.onSelect = onSelect
+        let assistantID = assistant.id
+        _conversations = Query(filter: #Predicate<Conversation> { $0.assistant?.id == assistantID && !$0.messages.isEmpty },
+                               sort: \.updatedAt, order: .reverse)
     }
 
     var body: some View {
@@ -24,7 +31,7 @@ struct ConversationHistoryView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(conversation.title).font(.headline).lineLimit(1)
-                        Text(conversation.latestMessage?.text ?? "")
+                        LatestMessageText(conversationID: conversation.id)
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         Text(conversation.updatedAt, format: .relative(presentation: .named))
                             .font(.caption).foregroundStyle(.tertiary)
@@ -53,5 +60,21 @@ struct ConversationHistoryView: View {
                 Button("Done", systemImage: "checkmark") { dismiss() }
             }
         }
+    }
+}
+
+/// The newest message of a conversation as one line of text, read with a one-row query that
+/// SwiftData refreshes when a message arrives. Showing a preview never loads the conversation.
+struct LatestMessageText: View {
+    @Query private var latest: [ChatMessage]
+    private let fallback: String
+
+    init(conversationID: UUID, fallback: String = "") {
+        self.fallback = fallback
+        _latest = Query(ChatMessage.latest(in: conversationID))
+    }
+
+    var body: some View {
+        Text(latest.first?.text ?? fallback)
     }
 }

@@ -436,13 +436,13 @@ final class BackgroundTaskManager {
             for try await event in created.send(workerPrompt) {
                 if Task.isCancelled || task.status != .running { break }
                 switch event {
-                case .thinkingDelta:
+                case .thinking:
                     if !task.tools.contains(where: \.isRunning) {
                         task.activityText = "Thinking…"
                     }
                 case .toolPreparing(let name):
                     task.activityText = BackgroundTask.preparingLabel(for: name)
-                case .toolStarted(let id, let name, _):
+                case .toolStarted(let id, let name):
                     task.tools.append(.init(id: id, name: name, isRunning: true, isError: false))
                     task.activityText = BackgroundTask.runningLabel(for: name)
                     if !fullText.isEmpty && !fullText.hasSuffix("\n") {
@@ -481,8 +481,6 @@ final class BackgroundTaskManager {
                         task.streamingText = fullText
                         lastUIUpdate = now
                     }
-                case .messageCompleted:
-                    break
                 case .agentEnd:
                     break
                 case .error(let message):

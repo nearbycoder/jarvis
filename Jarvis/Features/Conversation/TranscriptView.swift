@@ -1,18 +1,39 @@
+import SwiftData
 import SwiftUI
 
 struct TranscriptView: View {
-    @Environment(AppModel.self) private var app
     @Bindable var controller: ConversationController
     let assistant: Assistant
     @Binding var showAccount: Bool
 
     var body: some View {
-        let messages = controller.messages
+        TranscriptList(controller: controller, assistant: assistant, showAccount: $showAccount,
+                       conversationID: controller.conversation.id)
+    }
+}
+
+/// The message list. Messages come from a query SwiftData keeps sorted and up to date, so a body
+/// pass costs no fetching or sorting; fast-changing state (streaming text, download progress) is
+/// read by small child views so it never re-evaluates this list.
+private struct TranscriptList: View {
+    @Bindable var controller: ConversationController
+    let assistant: Assistant
+    @Binding var showAccount: Bool
+    @Query private var messages: [ChatMessage]
+
+    init(controller: ConversationController, assistant: Assistant, showAccount: Binding<Bool>, conversationID: UUID) {
+        self.controller = controller
+        self.assistant = assistant
+        _showAccount = showAccount
+        _messages = Query(filter: #Predicate<ChatMessage> { $0.conversation?.id == conversationID }, sort: \.createdAt)
+    }
+
+    var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                setupCards
-                if messages.isEmpty && controller.streamingText.isEmpty {
-                    greeting
+                TranscriptSetupCards(assistant: assistant, showAccount: $showAccount)
+                if messages.isEmpty {
+                    TranscriptGreeting(controller: controller, assistant: assistant)
                 }
                 ForEach(messages) { message in
                     let isSpeakingThis = controller.phase == .speaking && !message.isUser
@@ -46,29 +67,44 @@ struct TranscriptView: View {
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .all)
     }
+}
 
-    private var greeting: some View {
-        VStack(spacing: 12) {
-            AssistantAvatar(symbol: assistant.symbol, tint: assistant.tint.color, size: 56)
-            Text(assistant.greeting.isEmpty ? "Hi, I'm \(assistant.name)." : assistant.greeting)
-                .font(.title3.weight(.semibold))
-                .multilineTextAlignment(.center)
-            if !hasSetupCards {
-                Text("Tap the orb to talk, touch and hold to push-to-talk, or type below.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
-    }
+/// Greeting for an empty conversation; hides as soon as a first reply starts streaming.
+private struct TranscriptGreeting: View {
+    @Environment(AppModel.self) private var app
+    let controller: ConversationController
+    let assistant: Assistant
 
     /// Setup cards take priority over the usage hint on small screens.
     private var hasSetupCards: Bool { !app.auth.isSignedIn || app.speech.modelState != .ready }
 
-    @ViewBuilder
-    private var setupCards: some View {
+    var body: some View {
+        if !controller.isStreamingReply {
+            VStack(spacing: 12) {
+                AssistantAvatar(symbol: assistant.symbol, tint: assistant.tint.color, size: 56)
+                Text(assistant.greeting.isEmpty ? "Hi, I'm \(assistant.name)." : assistant.greeting)
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                if !hasSetupCards {
+                    Text("Tap the orb to talk, touch and hold to push-to-talk, or type below.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+        }
+    }
+}
+
+/// Sign-in and speech-model cards. Download progress ticks stay inside this view.
+private struct TranscriptSetupCards: View {
+    @Environment(AppModel.self) private var app
+    let assistant: Assistant
+    @Binding var showAccount: Bool
+
+    var body: some View {
         if !app.auth.isSignedIn {
             SetupCard(symbol: "person.crop.circle.badge.checkmark", tint: assistant.tint.color,
                       title: "Sign in with ChatGPT",
@@ -77,9 +113,10 @@ struct TranscriptView: View {
         }
         switch app.speech.modelState {
         case .notInstalled:
+            let option = WhisperModelOption.option(for: app.speech.selectedVariant)
             SetupCard(symbol: "waveform.badge.mic", tint: assistant.tint.color,
                       title: "Download speech recognition",
-                      detail: "Whisper \(WhisperModelOption.option(for: app.speech.selectedVariant)?.title ?? "") runs on device (~\(WhisperModelOption.option(for: app.speech.selectedVariant)?.approxSizeMB ?? 150) MB).",
+                      detail: "Whisper \(option?.title ?? "") runs on device (~\(option?.approxSizeMB ?? 150) MB).",
                       action: "Download") { Task { await app.speech.prepare() } }
         case .downloading(let fraction):
             GlassCard { DownloadProgressView(title: "Downloading Whisper…", fraction: fraction) }
@@ -131,6 +168,16 @@ struct LiveReplyLine: View {
             .lineLimit(1)
             .truncationMode(.head)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// `LiveReplyLine` fed from the controller. Reading the text here keeps streaming tokens from
+/// re-evaluating the view that hosts the caption.
+struct LiveReplyCaption: View {
+    let controller: ConversationController
+
+    var body: some View {
+        LiveReplyLine(text: controller.liveReplyText)
     }
 }
 

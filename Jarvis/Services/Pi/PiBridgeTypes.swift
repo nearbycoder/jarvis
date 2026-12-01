@@ -87,11 +87,11 @@ struct PiSessionConfig: Sendable {
 /// Streamed agent progress for one `PiSession.send` call. The stream finishes after `.agentEnd`.
 enum PiEvent: Sendable, Equatable {
     case textDelta(String)
-    case thinkingDelta(String)
+    /// The model started reasoning before its next output.
+    case thinking
     case toolPreparing(name: String)
-    case toolStarted(id: String, name: String, arguments: String)
+    case toolStarted(id: String, name: String)
     case toolFinished(id: String, name: String, output: String, isError: Bool)
-    case messageCompleted(String)
     case agentEnd
     case error(String)
 }
@@ -127,13 +127,12 @@ extension PiEvent {
         func str(_ key: String) -> String { dict[key] as? String ?? "" }
         switch type {
         case "textDelta": self = .textDelta(str("delta"))
-        case "thinkingDelta": self = .thinkingDelta(str("delta"))
+        case "thinking": self = .thinking
         case "toolPreparing": self = .toolPreparing(name: str("name"))
-        case "toolStarted": self = .toolStarted(id: str("id"), name: str("name"), arguments: str("arguments"))
+        case "toolStarted": self = .toolStarted(id: str("id"), name: str("name"))
         case "toolFinished":
             self = .toolFinished(id: str("id"), name: str("name"), output: str("output"),
                                  isError: (dict["isError"] as? Bool) ?? false)
-        case "messageCompleted": self = .messageCompleted(str("text"))
         case "agentEnd": self = .agentEnd
         case "error": self = .error(str("message"))
         default: return nil

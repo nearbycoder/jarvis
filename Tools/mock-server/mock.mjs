@@ -1,10 +1,11 @@
 // Mock ChatGPT Codex backend (SSE Responses protocol) + Streamable HTTP MCP server.
 import http from "node:http";
 import { appendFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const LOG = new URL("./requests.log", import.meta.url).pathname; // gitignored
-writeFileSync(LOG, "");
-const log = (o) => appendFileSync(LOG, JSON.stringify(o) + "\n");
+const LOG = process.env.MOCK_LOG ?? fileURLToPath(new URL("./requests.log", import.meta.url));
+if (LOG) writeFileSync(LOG, "");
+const log = (o) => { if (LOG) appendFileSync(LOG, JSON.stringify(o) + "\n"); };
 
 function sse(res, events, delayMs = 15, initialDelayMs = 0) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -103,6 +104,7 @@ const codex = http.createServer((req, res) => {
     return;
   }
   let body = "";
+  req.setEncoding("utf8");
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     const parsed = body ? JSON.parse(body) : {};
@@ -112,7 +114,6 @@ const codex = http.createServer((req, res) => {
       res.writeHead(401); res.end(JSON.stringify({ error: { message: "missing auth" } })); return;
     }
     const input = parsed.input || [];
-    const outputs = input.filter((i) => i.type === "function_call_output");
     const lastUser = [...input].reverse().find((i) => i.role === "user");
     const userText = JSON.stringify(lastUser?.content ?? "");
     const lastItem = [...input].reverse().find((i) => i.type !== "configuration_update");
@@ -128,7 +129,7 @@ const codex = http.createServer((req, res) => {
       }
       if (isWorker && out.includes("Rejected clip:")) {
         return sse(res, callEvents("clone_voice_from_url", {
-          url: "http://127.0.0.1:18455/voice-clean.wav",
+          url: `${codexURL}/voice-clean.wav`,
           name: "Clean Narrator",
           language: "en",
           apply_to_assistant: true,
@@ -148,7 +149,7 @@ const codex = http.createServer((req, res) => {
     // Voice cloning worker scenario (tries noisy clip first -> rejected -> retries clean solo clip).
     if (isWorker && /WORKER_CLONE_NARRATOR/i.test(userText)) {
       return sse(res, callEvents("clone_voice_from_url", {
-        url: "http://127.0.0.1:18455/voice-noisy.wav",
+        url: `${codexURL}/voice-noisy.wav`,
         name: "Clean Narrator",
         language: "en",
         apply_to_assistant: true,
@@ -213,16 +214,20 @@ const codex = http.createServer((req, res) => {
     if (/please remember/i.test(userText)) return sse(res, callEvents("remember", { fact: "Favorite airline is TAP Air Portugal" }));
     if (/what do you know/i.test(userText)) {
       // Scan the whole request (prompt sections may arrive as later system/config items).
-      const all = JSON.stringify(input);
-      const facts = [...all.matchAll(/\[([a-z0-9]{6})\] ([^\\"]+?)(?=\\n|")/g)].map((m) => m[2]);
-      const skills = [...all.matchAll(/- ([a-z0-9-]+): Use when/g)].map((m) => m[1]);
-      const memoryBlocks = (all.match(/<memory>/g) || []).length;
+      const facts = [...allText.matchAll(/\[([a-z0-9]{6})\] ([^\\"]+?)(?=\\n|")/g)].map((m) => m[2]);
+      const skills = [...allText.matchAll(/- ([a-z0-9-]+): Use when/g)].map((m) => m[1]);
+      const memoryBlocks = (allText.match(/<memory>/g) || []).length;
       return sse(res, textEvents(`MEMORY: ${facts.join(" | ") || "NONE"} SKILLS: ${skills.join(",") || "NONE"} BLOCKS: ${memoryBlocks} ITEMS: ${input.length}`));
     }
     if (/make a skill/i.test(userText)) return sse(res, callEvents("create_skill", { name: "Trip Prep", description: "Use when the user is preparing for a trip.", instructions: "1. Call current_datetime.\n2. Call web_search for the destination weather.\n3. Summarize in two sentences." }));
     if (/use trip prep/i.test(userText)) return sse(res, callEvents("load_skill", { name: "trip-prep" }));
     if (/look for skills/i.test(userText)) return sse(res, callEvents("find_skills", { query: "pdf" }));
     if (/install the pdf skill/i.test(userText)) return sse(res, callEvents("install_skill", { id: "anthropics/skills/pdf" }));
+    if (/big document/i.test(userText)) {
+      // A tool call whose arguments are a whole document (what create_app / create_html_file look like).
+      const html = "<!doctype html><title>Report</title>" + "<p>Row of the generated report.</p>".repeat(1900);
+      return sse(res, callEvents("create_html_file", { title: "Big report", html }));
+    }
     if (/time/i.test(userText)) return sse(res, callEvents("current_datetime", {}));
     if (/mcp/i.test(userText)) {
       const m = body.match(/mcp__[A-Za-z0-9_]+__add/);
@@ -236,11 +241,20 @@ const codex = http.createServer((req, res) => {
   });
 });
 
-const BASE = "http://127.0.0.1:18456";
-let registrations = 0, refreshes = 0;
+let registrations = 0;
 function json(res, status, obj, extra = {}) { res.writeHead(status, { "content-type": "application/json", ...extra }); res.end(JSON.stringify(obj)); }
+
+/** Answers as an SSE stream in network-sized pieces, the way servers with large results do. */
+function sseReply(res, message, keepOpen) {
+  const payload = Buffer.from(`event: message\r\ndata: ${JSON.stringify(message)}\r\n\r\n`);
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+  for (let offset = 0; offset < payload.length; offset += 16 * 1024) res.write(payload.subarray(offset, offset + 16 * 1024));
+  if (!keepOpen) res.end();
+}
+
 const mcp = http.createServer((req, res) => {
   let body = "";
+  req.setEncoding("utf8");
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     log({ server: "mcp", method: req.method, url: req.url, headers: req.headers, body });
@@ -254,7 +268,7 @@ const mcp = http.createServer((req, res) => {
     if (path === "/register") { registrations++; const b = JSON.parse(body);
       return json(res, 201, { client_id: "client-" + registrations, redirect_uris: b.redirect_uris, token_endpoint_auth_method: "none" }); }
     if (path === "/token") { const f = new URLSearchParams(body);
-      if (f.get("grant_type") === "refresh_token" && f.get("refresh_token") === "r1" && f.get("resource") === BASE + "/mcp-auth") { refreshes++;
+      if (f.get("grant_type") === "refresh_token" && f.get("refresh_token") === "r1" && f.get("resource") === BASE + "/mcp-auth") {
         return json(res, 200, { access_token: "good-token", refresh_token: "r2", expires_in: 3600, token_type: "Bearer" }); }
       return json(res, 400, { error: "invalid_grant" }); }
     // --- Protected MCP endpoints ---
@@ -266,15 +280,21 @@ const mcp = http.createServer((req, res) => {
     }
     if (req.method !== "POST") { res.writeHead(405); res.end(); return; }
     const msg = JSON.parse(body);
+    if (path === "/mcp-stall" && msg.method === "initialize") return;
     if (!("id" in msg)) { res.writeHead(202); res.end(); return; }
     let result;
     if (msg.method === "initialize") {
       result = { protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "mock-mcp", version: "1.0.0" } };
       res.setHeader("mcp-session-id", "sess-123");
     } else if (msg.method === "tools/list") {
+      // `/mcp-sse?pad=<KiB>` pads a description so the reply is one large SSE event.
+      const params = new URL(req.url, BASE).searchParams;
+      const requested = Number(params.get("pad"));
+      const pad = path === "/mcp-sse" && Number.isInteger(requested) && requested >= 0 && requested <= 8192 ? requested : 0;
+      const padding = params.has("unicode") ? " row🟢" : " padding";
       result = { tools: [
         { name: "add", description: "Add two numbers", inputSchema: { type: "object", properties: { a: { type: "number" }, b: { type: "number" } }, required: ["a", "b"] } },
-        { name: "echo", description: "Echo text", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
+        { name: "echo", description: "Echo text" + padding.repeat(pad * 128), inputSchema: { type: "object", properties: { text: { type: "string" } } } },
       ] };
     } else if (msg.method === "tools/call") {
       const { name, arguments: args } = msg.params;
@@ -286,11 +306,24 @@ const mcp = http.createServer((req, res) => {
       res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "no method" } }));
       return;
     }
+    if (path === "/mcp-sse") {
+      const keepOpen = msg.method === "tools/list" && new URL(req.url, BASE).searchParams.has("open");
+      return sseReply(res, { jsonrpc: "2.0", id: msg.id, result }, keepOpen);
+    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
   });
 });
 
-codex.listen(18455, "127.0.0.1");
-mcp.listen(18456, "127.0.0.1");
+function listen(server, port) {
+  return new Promise((ready, fail) => {
+    server.once("error", fail);
+    server.listen(port, "127.0.0.1", () => ready(`http://127.0.0.1:${server.address().port}`));
+  });
+}
+const [codexURL, BASE] = await Promise.all([
+  listen(codex, Number(process.env.MOCK_CODEX_PORT ?? 18455)),
+  listen(mcp, Number(process.env.MOCK_MCP_PORT ?? 18456)),
+]);
+process.send?.({ codexURL, mcpURL: BASE });
 console.log("mock up");

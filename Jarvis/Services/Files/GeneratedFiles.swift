@@ -33,7 +33,9 @@ enum GeneratedFiles {
         let slug = String(cleanTitle.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" })
             .split(separator: "-").prefix(6).joined(separator: "-")
         let file = File(id: id, title: cleanTitle, filename: "\(slug.isEmpty ? "document" : slug)-\(id).html", created: Date())
-        try Data(normalizedHTML(html, title: cleanTitle).utf8).write(to: file.url, options: .atomic)
+        let contents = Data(normalizedHTML(html, title: cleanTitle).utf8)
+        try Task.checkCancellation()
+        try contents.write(to: file.url, options: .atomic)
         lock.withLock {
             var index = loadIndex()
             index[id] = file
@@ -49,22 +51,30 @@ enum GeneratedFiles {
     static func normalizedHTML(_ html: String, title: String) -> String {
         var doc = html.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = doc.lowercased()
+        // Swift's Unicode substring search is expensive over a large generated report. For
+        // all-ASCII markup, a byte search gives the same result for these ASCII markers.
+        let ascii = lower.utf8.allSatisfy { $0 < 128 } ? Data(lower.utf8) : nil
+        func contains(_ marker: String) -> Bool {
+            if let ascii { return ascii.range(of: Data(marker.utf8)) != nil }
+            return lower.contains(marker)
+        }
         let escapedTitle = title.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-        if !lower.contains("<html") {
-            doc = """
+        let viewportMarker = #"name="viewport""#
+        let viewport = #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
+        if !contains("<html") {
+            let addViewport = !contains(viewportMarker) && !escapedTitle.lowercased().contains(viewportMarker)
+            return """
             <!doctype html>
-            <html><head><meta charset="utf-8"><title>\(escapedTitle)</title></head>
+            <html><head>\(addViewport ? viewport : "")<meta charset="utf-8"><title>\(escapedTitle)</title></head>
             <body>
             \(doc)
             </body></html>
             """
         }
         var head = ""
-        if !doc.lowercased().contains("name=\"viewport\"") {
-            head += #"<meta name="viewport" content="width=device-width, initial-scale=1">"#
-        }
-        if !doc.lowercased().contains("<title") { head += "<title>\(escapedTitle)</title>" }
-        if !doc.lowercased().contains("charset") { head = #"<meta charset="utf-8">"# + head }
+        if !contains("charset") { head += #"<meta charset="utf-8">"# }
+        if !contains(viewportMarker) { head += viewport }
+        if !contains("<title") { head += "<title>\(escapedTitle)</title>" }
         guard !head.isEmpty else { return doc }
         if let range = doc.range(of: "<head>", options: .caseInsensitive) {
             doc.insert(contentsOf: head, at: range.upperBound)

@@ -441,7 +441,7 @@ struct AppPanel: View {
             Button("Name & Icon", systemImage: "pencil") { showDetails = true }
             Button("Versions (\(app.version))", systemImage: "clock.arrow.circlepath") { showVersions = true }
             Button("Duplicate", systemImage: "plus.square.on.square") { duplicate() }
-            ShareLink(item: CanvasExport(app: app), preview: SharePreview(app.name)) {
+            ShareLink(item: CanvasExport(name: app.name, html: app.html), preview: SharePreview(app.name)) {
                 Label("Export HTML", systemImage: "square.and.arrow.up")
             }
             let others = assistants.filter { $0.id != app.ownerID }
@@ -661,7 +661,7 @@ struct FullScreenCanvas: View {
     }
 
     private var hasBottomOverlay: Bool {
-        !controller.liveReplyText.isEmpty || TurnHandoffBanner.shouldShow(document: document, controller: controller)
+        controller.hasLiveReply || TurnHandoffBanner.shouldShow(document: document, controller: controller)
     }
 
     private var floatingCanvas: some View {
@@ -689,7 +689,7 @@ struct FullScreenCanvas: View {
 
     @ViewBuilder
     private var bottomOverlay: some View {
-        let showsReply = !controller.liveReplyText.isEmpty
+        let showsReply = controller.hasLiveReply
         let showsTurn = TurnHandoffBanner.shouldShow(document: document, controller: controller)
         if showsReply || showsTurn {
             VStack(spacing: 8) {
@@ -698,7 +698,7 @@ struct FullScreenCanvas: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 if showsReply {
-                    LiveReplyLine(text: controller.liveReplyText)
+                    LiveReplyCaption(controller: controller)
                         .font(.subheadline)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -1225,15 +1225,14 @@ private struct PinConflictDialog: ViewModifier {
 
 /// The app as a standalone `.html` file for the share sheet.
 struct CanvasExport: Transferable {
-    var app: CanvasApp
+    let name: String
+    let html: String
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .html) { export in
-            let name = await MainActor.run { export.app.name }
-            let html = await MainActor.run { export.app.html }
-            let safe = name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
+            let safe = export.name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>")).joined(separator: "-")
             let url = FileManager.default.temporaryDirectory.appending(path: "\(safe.isEmpty ? "App" : safe).html")
-            try Data(html.utf8).write(to: url, options: .atomic)
+            try Data(export.html.utf8).write(to: url, options: .atomic)
             return SentTransferredFile(url)
         }
     }
@@ -1265,7 +1264,9 @@ struct AppAskBar: View {
                     onDismiss: { appModel.tasks.dismissFromBar($0.id) }
                 )
             }
-            if showReply || controller.phase != .idle { replyLine }
+            if showReply || controller.phase != .idle {
+                AskBarReplyLine(controller: controller, showReply: $showReply)
+            }
             HStack(spacing: 8) {
                 MicrophoneMuteButton(controller: controller)
                     .accessibilityIdentifier("canvas.mute")
@@ -1300,48 +1301,6 @@ struct AppAskBar: View {
         .animation(.smooth(duration: 0.25), value: controller.phase)
     }
 
-    private var replyLine: some View {
-        let text: String
-        if let error = controller.errorMessage {
-            text = error
-        } else if !controller.liveReplyText.isEmpty {
-            text = controller.liveReplyText
-        } else if controller.phase == .idle, let last = controller.conversation.latestMessage, !last.isUser {
-            text = last.text
-        } else {
-            text = controller.statusText
-        }
-        return HStack(spacing: 6) {
-            LiveReplyLine(text: text)
-                .font(.subheadline)
-                .foregroundStyle(controller.errorMessage == nil ? Color.primary : Color.red)
-            if controller.canMoveToBackground {
-                Button {
-                    controller.moveCurrentTurnToBackground()
-                    showReply = false
-                } label: {
-                    Image(systemName: "pip.enter")
-                        .font(.caption)
-                        .padding(6)
-                }
-                .accessibilityLabel("Continue in background")
-            }
-            Button {
-                if controller.phase != .idle { controller.stopEverything() }
-                showReply = false
-            } label: {
-                Image(systemName: controller.phase == .idle ? "xmark" : "stop.fill")
-                    .font(.caption)
-                    .padding(6)
-            }
-            .accessibilityLabel(controller.phase == .idle ? "Dismiss reply" : "Stop reply")
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 4)
-        .padding(.vertical, 2)
-        .glassEffect(.regular, in: .capsule)
-    }
-
     private func send() {
         let request = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !request.isEmpty else { return }
@@ -1371,6 +1330,59 @@ struct AppAskBar: View {
         let errors = CanvasErrorLog.shared.errors(for: app.shortID)
         if !errors.isEmpty { note += "\n[JavaScript errors in the app: " + errors.joined(separator: " | ") + "]" }
         return .init(note: note, label: app.name)
+    }
+}
+
+/// The reply strip above the ask field. It reads the live reply text itself, so streaming tokens
+/// re-evaluate this strip rather than the whole ask bar.
+private struct AskBarReplyLine: View {
+    let controller: ConversationController
+    @Binding var showReply: Bool
+    @Query private var latest: [ChatMessage]
+
+    init(controller: ConversationController, showReply: Binding<Bool>) {
+        self.controller = controller
+        _showReply = showReply
+        _latest = Query(ChatMessage.latest(in: controller.conversation.id))
+    }
+
+    private var text: String {
+        if let error = controller.errorMessage { return error }
+        if controller.hasLiveReply { return controller.liveReplyText }
+        if controller.phase == .idle, let last = latest.first, !last.isUser { return last.text }
+        return controller.statusText
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LiveReplyLine(text: text)
+                .font(.subheadline)
+                .foregroundStyle(controller.errorMessage == nil ? Color.primary : Color.red)
+            if controller.canMoveToBackground {
+                Button {
+                    controller.moveCurrentTurnToBackground()
+                    showReply = false
+                } label: {
+                    Image(systemName: "pip.enter")
+                        .font(.caption)
+                        .padding(6)
+                }
+                .accessibilityLabel("Continue in background")
+            }
+            Button {
+                if controller.phase != .idle { controller.stopEverything() }
+                showReply = false
+            } label: {
+                Image(systemName: controller.phase == .idle ? "xmark" : "stop.fill")
+                    .font(.caption)
+                    .padding(6)
+            }
+            .accessibilityLabel(controller.phase == .idle ? "Dismiss reply" : "Stop reply")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .padding(.vertical, 2)
+        .glassEffect(.regular, in: .capsule)
     }
 }
 

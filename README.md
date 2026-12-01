@@ -94,6 +94,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together
 
 ```sh
 make test-reverb          # ReverbKit unit tests (macOS)
+make bench                # Native processing benchmarks (macOS)
+(cd PiRuntime && npm test) # Streaming bridge integration tests (Node 25+)
 make selftest SIM="iPhone 17"
 ```
 
@@ -101,6 +103,8 @@ make selftest SIM="iPhone 17"
 `Tools/mock-server`: Pi agent turns with native and MCP tool calls, MCP OAuth discovery, registration and
 token refresh, header auth, memory and skills through a real agent loop, a skills.sh install, Reverb
 synthesis, Whisper transcribing that speech back, and voice cloning.
+
+The [performance report](docs/PERFORMANCE.md) includes the measured workloads, comparison baseline, and commands to reproduce the results.
 
 ## Notes & licenses
 

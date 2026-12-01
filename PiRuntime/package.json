@@ -6,13 +6,13 @@
   "description": "Bundles the Pi agent harness (pi-agent-core, pi-ai, pi-mcp) for Jarvis's hidden WKWebView",
   "scripts": {
     "build": "node build.mjs",
+    "test": "node test/runtime.test.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.6.0",
     "@earendil-works/pi-ai": "1.6.0",
-    "@earendil-works/pi-mcp": "1.6.0",
-    "buffer": "^6.0.3"
+    "@earendil-works/pi-mcp": "1.6.0"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

@@ -319,7 +319,7 @@ struct AssistantRow: View {
             AssistantAvatar(symbol: assistant.symbol, tint: assistant.tint.color, size: 38)
             VStack(alignment: .leading, spacing: 2) {
                 Text(assistant.name).font(.body.weight(.semibold))
-                Text(assistant.latestConversation?.latestMessage?.text ?? assistant.greeting)
+                AssistantPreviewLine(assistant: assistant)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -337,5 +337,29 @@ struct AssistantRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// The last thing said in an assistant's most recent conversation (its greeting when that
+/// conversation is empty). Two one-row queries instead of loading every conversation and message.
+private struct AssistantPreviewLine: View {
+    let assistant: Assistant
+    @Query private var latestConversation: [Conversation]
+
+    init(assistant: Assistant) {
+        self.assistant = assistant
+        let assistantID = assistant.id
+        var descriptor = FetchDescriptor<Conversation>(predicate: #Predicate { $0.assistant?.id == assistantID },
+                                                       sortBy: [SortDescriptor(\.updatedAt, order: .reverse)])
+        descriptor.fetchLimit = 1
+        _latestConversation = Query(descriptor)
+    }
+
+    var body: some View {
+        if let conversation = latestConversation.first {
+            LatestMessageText(conversationID: conversation.id, fallback: assistant.greeting)
+        } else {
+            Text(assistant.greeting)
+        }
     }
 }

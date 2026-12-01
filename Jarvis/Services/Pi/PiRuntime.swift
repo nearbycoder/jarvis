@@ -98,7 +98,7 @@ final class PiRuntime: NSObject {
             readyWaiters.append(continuation)
         }
 
-        var initOptions: [String: Any] = ["appName": "jarvis"]
+        var initOptions: [String: Any] = [:]
         if let base = options.baseURLOverride { initOptions["baseUrl"] = base.absoluteString }
         _ = try await call("return await jarvis.init(options)", ["options": initOptions])
         isReady = true
@@ -231,16 +231,16 @@ final class PiRuntime: NSObject {
 
     // MARK: Session plumbing (used by PiSession)
 
-    func prompt(sessionID: String, text: String) async throws {
-        _ = try await call("return jarvis.prompt(args)", ["args": ["sessionId": sessionID, "text": text]])
+    func prompt(sessionID: String, turn: Int, text: String) async throws {
+        _ = try await call("return await jarvis.prompt(args)", ["args": ["sessionId": sessionID, "turn": turn, "text": text]])
     }
 
     func updateSections(sessionID: String, sections: [String: String]) async throws {
         _ = try await call("return jarvis.updateSections(args)", ["args": ["sessionId": sessionID, "sections": sections]])
     }
 
-    func abort(sessionID: String) {
-        Task { _ = try? await call("return jarvis.abort(args)", ["args": ["sessionId": sessionID]]) }
+    func abort(sessionID: String, turn: Int) {
+        Task { _ = try? await call("return jarvis.abort(args)", ["args": ["sessionId": sessionID, "turn": turn]]) }
     }
 
     func close(sessionID: String) {
@@ -312,28 +312,25 @@ final class PiRuntime: NSObject {
         case "event":
             reply(nil, nil)
             guard let sid = dict["sessionId"] as? String,
+                  let turn = dict["turn"] as? Int,
                   let eventDict = dict["event"] as? [String: Any],
                   let event = PiEvent(bridge: eventDict) else { return }
-            sessions[sid]?.receive(event)
+            sessions[sid]?.receive(event, turn: turn)
 
         case "tool":
-            guard let sid = dict["sessionId"] as? String, let name = dict["name"] as? String else {
+            guard let sid = dict["sessionId"] as? String, let session = sessions[sid],
+                  let callID = dict["callId"] as? String, let turn = dict["turn"] as? Int,
+                  let name = dict["name"] as? String else {
                 reply(nil, "Malformed tool call")
                 return
             }
-            let arguments = dict["arguments"] as? String ?? "{}"
-            guard let tool = sessions[sid]?.nativeTool(named: name) else {
-                reply(["output": "Unknown tool \(name)", "isError": true], nil)
-                return
+            session.runTool(name, arguments: dict["arguments"] as? String ?? "{}", callID: callID, turn: turn, reply: reply)
+
+        case "toolAbort":
+            if let sid = dict["sessionId"] as? String, let callID = dict["callId"] as? String, let turn = dict["turn"] as? Int {
+                sessions[sid]?.cancelTool(callID, turn: turn)
             }
-            Task {
-                do {
-                    let output = try await tool.handler(arguments)
-                    reply(["output": output, "isError": false], nil)
-                } catch {
-                    reply(["output": error.localizedDescription, "isError": true], nil)
-                }
-            }
+            reply(nil, nil)
 
         case "fetchStart":
             guard let id = dict["id"] as? String,
@@ -346,13 +343,10 @@ final class PiRuntime: NSObject {
                 pair.count == 2 ? (pair[0], pair[1]) : nil
             }
             let body = (dict["body"] as? String).flatMap { Data(base64Encoded: $0) }
-            let proxy = fetchProxy
-            Task {
-                do {
-                    let head = try await proxy.start(id: id, url: url, method: method, headers: headers, body: body)
-                    reply(head.bridgeObject, nil)
-                } catch {
-                    reply(nil, error.localizedDescription)
+            fetchProxy.start(id: id, url: url, method: method, headers: headers, body: body) { result in
+                switch result {
+                case .success(let head): reply(head.bridgeObject, nil)
+                case .failure(let error): reply(nil, error.localizedDescription)
                 }
             }
 
@@ -407,6 +401,9 @@ final class PiSession {
     private weak var runtime: PiRuntime?
     private let tools: [String: PiNativeTool]
     private var continuation: AsyncThrowingStream<PiEvent, Error>.Continuation?
+    private var currentTurn = 0
+    private var cancelledThrough = 0
+    private var nativeCalls: [String: (turn: Int, task: Task<Void, Never>)] = [:]
     private var isClosed = false
 
     fileprivate init(id: String, runtime: PiRuntime, tools: [PiNativeTool]) {
@@ -424,16 +421,21 @@ final class PiSession {
             return stream
         }
         self.continuation?.finish()
+        currentTurn += 1
+        let turn = currentTurn
         self.continuation = continuation
         continuation.onTermination = { [weak self] termination in
             if case .cancelled = termination {
-                Task { @MainActor in self?.abort() }
+                Task { @MainActor in
+                    if self?.currentTurn == turn { self?.abort() }
+                }
             }
         }
         let sid = id
         Task {
+            guard !isClosed, currentTurn == turn, turn > cancelledThrough else { return }
             do {
-                try await runtime.prompt(sessionID: sid, text: text)
+                try await runtime.prompt(sessionID: sid, turn: turn, text: text)
             } catch {
                 continuation.finish(throwing: error)
             }
@@ -448,21 +450,54 @@ final class PiSession {
     }
 
     func abort() {
-        runtime?.abort(sessionID: id)
+        guard !isClosed, currentTurn > cancelledThrough else { return }
+        cancelledThrough = currentTurn
+        cancelNativeCalls()
+        runtime?.abort(sessionID: id, turn: currentTurn)
+        receive(.agentEnd, turn: currentTurn)
     }
 
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        cancelNativeCalls()
         continuation?.finish()
         continuation = nil
         runtime?.close(sessionID: id)
     }
 
-    fileprivate func nativeTool(named name: String) -> PiNativeTool? { tools[name] }
+    fileprivate func runTool(_ name: String, arguments: String, callID: String, turn: Int,
+                             reply: @escaping @MainActor (Any?, String?) -> Void) {
+        guard !isClosed, turn > cancelledThrough else { reply(nil, "Tool cancelled"); return }
+        guard let tool = tools[name] else {
+            reply(["output": "Unknown tool \(name)", "isError": true], nil)
+            return
+        }
+        guard nativeCalls[callID] == nil else { reply(nil, "Duplicate active tool call"); return }
+        let task = Task { [weak self] in
+            defer { self?.nativeCalls.removeValue(forKey: callID) }
+            do {
+                try Task.checkCancellation()
+                let output = try await tool.handler(arguments)
+                try Task.checkCancellation()
+                reply(["output": output, "isError": false], nil)
+            } catch {
+                reply(["output": error.localizedDescription, "isError": true], nil)
+            }
+        }
+        nativeCalls[callID] = (turn, task)
+    }
 
-    fileprivate func receive(_ event: PiEvent) {
-        guard let continuation else { return }
+    fileprivate func cancelTool(_ callID: String, turn: Int) {
+        if let call = nativeCalls[callID], call.turn == turn { call.task.cancel() }
+    }
+
+    private func cancelNativeCalls() {
+        for call in nativeCalls.values { call.task.cancel() }
+    }
+
+    fileprivate func receive(_ event: PiEvent, turn: Int) {
+        guard turn == currentTurn, let continuation else { return }
         continuation.yield(event)
         if event == .agentEnd {
             continuation.finish()
@@ -472,6 +507,7 @@ final class PiSession {
 
     fileprivate func runtimeTerminated(_ error: Error) {
         isClosed = true
+        cancelNativeCalls()
         continuation?.finish(throwing: error)
         continuation = nil
     }
