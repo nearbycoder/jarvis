@@ -305,7 +305,7 @@ h2 em { color: var(--accent-2); }
 .foot-brand { display: flex; align-items: center; gap: 8px; color: var(--ink); font-weight: 600; }
 .foot-brand img { border-radius: 6px; }
 .footer p { margin: 0; flex: 1; min-width: 240px; }
-.footer nav { display: flex; gap: 20px; }
+.footer nav { display: flex; flex-wrap: wrap; gap: 4px 20px; }
 .footer nav a:hover { color: var(--ink); }
 
 /* Reveal */
